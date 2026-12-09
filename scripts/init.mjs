@@ -21,7 +21,8 @@
 // day keys and model ids only: no prompt, reply, tool input or file path is kept or written. A model
 // id is copied as the transcript names it (the module does the same live), after modelKey().
 //
-// It uses only node:fs, node:path, node:os, node:readline and node:url. It has no network access, starts
+// It uses only node:fs, node:path, node:os, node:readline, node:url and randomBytes from node:crypto (for an
+// unguessable temp-file name). It has no network access, starts
 // no program and evaluates no code. It mirrors these parts of the module: PRICES, OUTPUT, TTL,
 // writePrice, priceOf, modelId, modelKey (MODEL_RE), dayKey, daysBack, STATS_KEEP_DAYS (27 weeks),
 // DAY_MODELS (12 named models, then "other") and the stats-past shape { v: 1, ids, starts, days }, so
@@ -41,6 +42,7 @@
 //   - an import is recorded in stats-past.ids under the marker "stats:backfill-v1" (the same marker an
 //     earlier personal backfill script wrote), and a second --apply is refused unless --force.
 
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -695,6 +697,16 @@ export function parseArgs(argv) {
   return o;
 }
 
+// A symbolic link at this path (not followed). A path that cannot be read is not a link here; the read
+// that follows reports it.
+function isLink(file) {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function uniqueBackup(store, now) {
   const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
   for (let n = 0; ; n++) {
@@ -703,16 +715,21 @@ function uniqueBackup(store, now) {
   }
 }
 
-// The command to run next, with the options that were given (the config folder, the store, --force),
-// so that pasting it acts on what was previewed. Paths with spaces or shell characters are quoted.
+// The command to run next, with --force when the preview used it. It never repeats a path: a value of
+// --claude-dir or --store can hold text a shell runs when the line is pasted ($(...), backticks,
+// quotes, %VAR%), so a printed command is fixed text only, and reuseNote() names the flags to add.
 export function commandFor(o, ...flags) {
-  const quote = (p) => (/^[\w@%+=:,./\\-]+$/.test(p) ? p : `"${p}"`);
-  const parts = ["node scripts/init.mjs"];
-  if (o.claudeDir) parts.push("--claude-dir", quote(o.claudeDir));
-  if (o.store) parts.push("--store", quote(o.store));
-  parts.push(...flags);
+  const parts = ["node scripts/init.mjs", ...flags];
   if (o.force && flags.includes("--apply")) parts.push("--force");
   return parts.join(" ");
+}
+
+// Printed on its own line after a suggested command when --claude-dir or --store was given: the flag
+// names only, never their values. (Not in brackets on the command's line: pasted into PowerShell, a
+// bracketed part would itself run as a command.)
+export function reuseNote(o) {
+  const flags = [o.claudeDir ? "--claude-dir" : "", o.store ? "--store" : ""].filter(Boolean);
+  return flags.length ? `Add the same ${flags.join(" and ")} ${flags.length > 1 ? "flags" : "flag"} you used for this run; a command printed here never repeats a path.` : "";
 }
 
 // Looks like one of the mod's stores: named as the mod's store files are, or holding keys only the mod writes.
@@ -721,7 +738,9 @@ export function looksLikeStore(file, store) {
   return Object.keys(store).some((k) => k === PAST_KEY || k.startsWith(STATS_PREFIX));
 }
 
-// Runs the tool. `io` is for tests: { env, homedir, now, out(line), err(line) }. Returns the exit code.
+// Runs the tool. `io` is for tests: { env, homedir, now, out(line), err(line), tmpSuffix }. tmpSuffix
+// replaces the random part of the temp file's name, so a test can place something at that name first.
+// Returns the exit code.
 export async function main(argv = process.argv.slice(2), io = {}) {
   const env = io.env ?? process.env;
   const out = io.out ?? ((l) => process.stdout.write(`${l}\n`));
@@ -741,6 +760,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     err("Refusing to --apply without --confirm-closed.");
     err("Claude Code rewrites the mod's store file while it runs, so a write now could be lost or could clash with it.");
     err(`Close Claude Desktop and every Claude Code session first, then run: ${commandFor(o, "--apply", "--confirm-closed")}`);
+    if (reuseNote(o)) err(reuseNote(o));
     return 1;
   }
   const configDir = path.resolve(o.claudeDir || env.CLAUDE_CONFIG_DIR || path.join(io.homedir ?? os.homedir(), ".claude"));
@@ -757,6 +777,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (found.length === 0) {
       err(`No token-usage-hub store found in ${path.join(configDir, "plugins", "store")}.`);
       err(`Launch Claude Code once with the token-usage-hub plugin loaded, then re-run: ${commandFor(o)}`);
+      if (reuseNote(o)) err(reuseNote(o));
       err("(If your config folder is elsewhere, pass --claude-dir <path> or set CLAUDE_CONFIG_DIR.) Nothing was created or changed.");
       return 1;
     }
@@ -767,6 +788,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 1;
     }
     storeFile = found[0];
+  }
+  // The store is read and written only as a regular file: a symbolic link in its place is not followed,
+  // so a write can never land on the file the link points to.
+  const linked = isLink(storeFile);
+  if (linked && o.apply) {
+    err(`The store file ${storeFile} is a symbolic link. The importer writes only a regular store file and does not follow links. Nothing was changed.`);
+    err("Pass --store with the file the link points to, if that is the mod's store.");
+    return 1;
   }
 
   let storeText;
@@ -805,8 +834,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   if (!o.apply) {
     out("");
+    if (linked) {
+      out("Dry run: nothing written. This store file is a symbolic link, which --apply refuses: pass --store with the file it points to.");
+      return 0;
+    }
     out("Dry run: nothing written. To write it, close Claude Desktop and every Claude Code session, then run:");
     out(`  ${commandFor(o, "--apply", "--confirm-closed")}`);
+    if (reuseNote(o)) out(`  ${reuseNote(o)}`);
     return 0;
   }
   if (Object.keys(p.built.days).length === 0) {
@@ -814,25 +848,35 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     out("Nothing to import: no history is left after the exclusions. Nothing written.");
     return 0;
   }
-  if (fs.readFileSync(storeFile, "utf8") !== storeText) {
+  if (fs.readFileSync(storeFile, "utf8") !== storeText || isLink(storeFile)) {
     err("The store file changed while this ran (is Claude Code still open?). Nothing written; close it and run again.");
     return 1;
   }
   const backup = uniqueBackup(storeFile, now);
-  const tmp = `${storeFile}.init-tmp-${process.pid}`;
+  // The temp file sits beside the store under a name nobody can guess beforehand (the process id and 8
+  // random bytes), and it is created exclusively: if a file or a link already has that name, the open
+  // fails and nothing is written through it.
+  const tmp = path.join(path.dirname(storeFile), `${path.basename(storeFile)}.init-tmp-${process.pid}-${io.tmpSuffix ?? randomBytes(8).toString("hex")}`);
   let backedUp = false;
+  let tmpCreated = false;
   try {
     // The flag 1 is COPYFILE_EXCL: never overwrite an earlier backup.
     fs.copyFileSync(storeFile, backup, 1);
     backedUp = true;
-    // The temp file is written beside the store, with its mode, then renamed over it: a reader sees the old file or the new one.
-    fs.writeFileSync(tmp, p.nextText, { mode: fs.statSync(storeFile).mode & 0o777 });
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, fs.statSync(storeFile).mode & 0o777);
+    tmpCreated = true;
+    try {
+      fs.writeFileSync(fd, p.nextText);
+    } finally {
+      fs.closeSync(fd);
+    }
+    // Renamed over the store: a reader sees the old file or the new one.
     fs.renameSync(tmp, storeFile);
   } catch (e) {
     let left = "";
     try {
-      // Only the temp file this run made, beside the store; the store itself and the backup stay.
-      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      // Only the temp file this run created; whatever already had its name stays, as do the store and the backup.
+      if (tmpCreated) fs.unlinkSync(tmp);
     } catch {
       left = ` A leftover ${tmp} can be deleted.`;
     }

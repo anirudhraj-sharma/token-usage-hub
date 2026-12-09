@@ -17,7 +17,7 @@ Requires Claude Code 2.1.330 or later; tested on 2.1.335 to 2.1.337. It loads in
 ```sh
 git clone https://github.com/anirudhraj-sharma/token-usage-hub.git
 cd token-usage-hub
-git checkout v1.4.0
+git checkout v1.4.1
 claude plugin install token-usage-hub --marketplace "$PWD"
 ```
 
@@ -90,7 +90,7 @@ node scripts/init.mjs                              # dry run: shows a preview, w
 node scripts/init.mjs --apply --confirm-closed     # writes; close Claude Code first
 ```
 
-Close Claude Desktop and every CLI session before `--apply`: Claude Code rewrites the store file while it runs and would overwrite the import. Run `node scripts/init.mjs --help` for the other options (`--claude-dir`, `--store`, `--force`).
+Close Claude Desktop and every CLI session before `--apply`: Claude Code rewrites the store file while it runs and would overwrite the import. Run `node scripts/init.mjs --help` for the other options (`--claude-dir`, `--store`, `--force`). A command the script prints for you to run next never repeats a path: if you used `--claude-dir` or `--store`, it says to add the same flags again, so nothing in a folder's name can reach your shell.
 
 ### Commands and options
 
@@ -133,7 +133,7 @@ Delete the file to reset the mod.
 
 ### Verify it
 
-From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-usage-hub.mjs` for v1.4.0 is:
+From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-usage-hub.mjs` for v1.4.1 is:
 
 `03C87D54A215CBE30F09005785018D8D0DA95CFD1AB9B2DB02FC1ABF0AC5C8BE`
 

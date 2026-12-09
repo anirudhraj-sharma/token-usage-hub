@@ -33,6 +33,7 @@ import {
   modelKey,
   parseArgs,
   plan,
+  reuseNote,
   scan,
   summarize,
   validatePast,
@@ -110,10 +111,10 @@ function newConfig(store = {}, name = "token-usage-hub_local-abc123.json") {
   return { cfg, file };
 }
 
-async function run(argv, { env = {}, now = NOW } = {}) {
+async function run(argv, { env = {}, now = NOW, tmpSuffix } = {}) {
   const out = [];
   const err = [];
-  const code = await main(argv, { env, now, out: (l) => out.push(l), err: (l) => err.push(l), homedir: path.join(os.tmpdir(), "tuh-no-home") });
+  const code = await main(argv, { env, now, tmpSuffix, out: (l) => out.push(l), err: (l) => err.push(l), homedir: path.join(os.tmpdir(), "tuh-no-home") });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -698,20 +699,80 @@ test("--store must be a token-usage-hub store, not any JSON file", async () => {
   assert.equal(looksLikeStore("x/settings.json", { prefs: {} }), false);
 });
 
-test("the command suggested after a preview keeps --claude-dir, --store and --force, with paths quoted", async () => {
-  assert.equal(commandFor({ claudeDir: "", store: "", force: false }, "--apply", "--confirm-closed"), "node scripts/init.mjs --apply --confirm-closed");
-  assert.equal(commandFor({ claudeDir: "/a b/c", store: "/s/t.json", force: true }, "--apply", "--confirm-closed"), 'node scripts/init.mjs --claude-dir "/a b/c" --store /s/t.json --apply --confirm-closed --force');
-  const { cfg, file } = newConfig();
+// Paths a shell would act on if they sat inside a pasted command: command substitution, backticks,
+// a quote, a cmd.exe variable, spaces and command separators.
+const SHELL_BITS = ["$(id)", "`whoami`", '"', "%COMSPEC%", ";", "&"];
+const SHELL_PATHS = ["a $(id) b", "x/`whoami`/y", 'q"uote/dir', "C:\\x\\%COMSPEC%\\y", "with space/and more", "a;b&c"];
+const FIXED = ["node scripts/init.mjs", "node scripts/init.mjs --apply --confirm-closed", "node scripts/init.mjs --apply --confirm-closed --force"];
+
+// Every printed line that holds a command: the command is fixed text, with no path and none of the
+// characters above; the line that says to add the flags names them and holds no path either.
+function noPathInCommands(text, paths) {
+  const lines = text.split("\n");
+  const commands = lines.filter((l) => l.includes("node scripts/init.mjs"));
+  assert.ok(commands.length > 0, "a command was suggested");
+  for (const l of commands) {
+    const cmd = l.slice(l.indexOf("node scripts/init.mjs"));
+    assert.ok(FIXED.includes(cmd), `fixed text: ${cmd}`);
+    for (const bad of [...paths, ...SHELL_BITS]) assert.ok(!cmd.includes(bad), `${bad} in ${cmd}`);
+  }
+  for (const l of lines.filter((x) => x.includes("Add the same"))) for (const p of paths) assert.ok(!l.includes(p), `${p} in ${l}`);
+}
+
+test("a suggested command is fixed text: no --claude-dir or --store value ever enters it", () => {
+  for (const evil of SHELL_PATHS) {
+    for (const o of [
+      { claudeDir: evil, store: "", force: false },
+      { claudeDir: "", store: evil, force: true },
+      { claudeDir: evil, store: evil, force: true },
+    ]) {
+      assert.equal(commandFor(o, "--apply", "--confirm-closed"), o.force ? FIXED[2] : FIXED[1]);
+      assert.equal(commandFor(o), FIXED[0]);
+      const note = reuseNote(o);
+      assert.ok(!note.includes(evil), note);
+      assert.match(note, o.claudeDir && o.store ? /--claude-dir and --store flags/ : o.claudeDir ? /--claude-dir flag/ : /--store flag/);
+    }
+  }
+  assert.equal(commandFor({ claudeDir: "", store: "", force: false }, "--apply", "--confirm-closed"), FIXED[1]);
+  assert.equal(reuseNote({ claudeDir: "", store: "" }), "", "no note without path options");
+});
+
+test("shell characters in --claude-dir or --store never reach a printed command: refusal, no store, dry run", async () => {
+  for (const evil of SHELL_PATHS) {
+    // The refusal without --confirm-closed, before any file is touched.
+    const refused = await run(["--claude-dir", evil, "--store", evil, "--apply"]);
+    assert.equal(refused.code, 1);
+    noPathInCommands(refused.err, [evil]);
+    assert.match(refused.err, /Add the same --claude-dir and --store flags/);
+    // No store in a config folder of that name.
+    const noStore = await run(["--claude-dir", path.join(tmp(), evil)]);
+    assert.equal(noStore.code, 1);
+    noPathInCommands(noStore.err, [evil]);
+    assert.match(noStore.err, /re-run: node scripts\/init\.mjs$/m);
+    assert.match(noStore.err, /Add the same --claude-dir flag/);
+  }
+  // A real config folder whose name holds the characters this system allows in a folder name.
+  const name = process.platform === "win32" ? "cfg $(id) `whoami` %COMSPEC% ;&" : 'cfg $(id) `whoami` %COMSPEC% ;& "q"';
+  const cfg = path.join(tmp(), name);
+  fs.mkdirSync(path.join(cfg, "plugins", "store"), { recursive: true });
+  fs.mkdirSync(path.join(cfg, "projects"));
+  const file = path.join(cfg, "plugins", "store", "token-usage-hub_local-abc123.json");
+  fs.writeFileSync(file, "{}\n");
   simpleHistory(cfg);
-  const r = await run(["--claude-dir", cfg, "--store", file]);
-  assert.ok(r.out.includes(`--claude-dir ${cfg.includes(" ") ? `"${cfg}"` : cfg}`) && r.out.includes("--apply --confirm-closed"), r.out);
-  const noStore = await run(["--claude-dir", path.join(cfg, "nope")]);
-  assert.ok(noStore.err.includes("re-run: node scripts/init.mjs --claude-dir"), noStore.err);
-  const refused = await run(["--claude-dir", cfg, "--apply"]);
-  assert.ok(refused.err.includes("--claude-dir"), "the refusal names the full command");
-  await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
-  const forced = await run(["--claude-dir", cfg, "--force"]);
-  assert.ok(forced.out.includes("--apply --confirm-closed --force"), "a preview made with --force suggests --force");
+  for (const argv of [["--claude-dir", cfg], ["--claude-dir", cfg, "--store", file], ["--claude-dir", cfg, "--force"]]) {
+    const dry = await run(argv);
+    assert.equal(dry.code, 0, dry.err);
+    assert.match(dry.out, /Dry run: nothing written/);
+    assert.ok(dry.out.includes(file), "the preview still names the store it would update");
+    noPathInCommands(dry.out, [cfg, file, name]);
+    assert.match(dry.out, /Add the same --claude-dir/);
+    if (argv.includes("--force")) assert.match(dry.out, /^  node scripts\/init\.mjs --apply --confirm-closed --force$/m);
+  }
+  // Default paths: the fixed command and no note.
+  const plain = await run([], { env: { CLAUDE_CONFIG_DIR: cfg } });
+  assert.equal(plain.code, 0, plain.err);
+  assert.match(plain.out, /^  node scripts\/init\.mjs --apply --confirm-closed$/m);
+  assert.doesNotMatch(plain.out, /Add the same/);
 });
 
 test("a missing transcripts folder is said so", async () => {
@@ -722,17 +783,99 @@ test("a missing transcripts folder is said so", async () => {
   assert.match(r.out, /No transcripts folder at .*projects/);
 });
 
-test("when the write fails the backup is named and nothing is lost", async () => {
+// The temp file's random part, fixed for a test, so something can be put at its name first.
+const SUFFIX = "0123456789abcdef";
+const tmpName = (file) => `${file}.init-tmp-${process.pid}-${SUFFIX}`;
+
+// Makes a file symbolic link; false where this system does not allow one (Windows without Developer Mode).
+function trySymlink(target, link) {
+  try {
+    fs.symlinkSync(target, link, "file");
+    return true;
+  } catch (e) {
+    if (["EPERM", "EACCES", "ENOSYS"].includes(e.code)) return false;
+    throw e;
+  }
+}
+
+test("when the write fails the backup is named, nothing is lost, and what held the temp name stays", async () => {
   const { cfg, file } = newConfig();
   simpleHistory(cfg);
   const before = snapshot(file);
-  // A folder where the temp file would go makes the write fail after the backup was made.
-  fs.mkdirSync(`${file}.init-tmp-${process.pid}`);
-  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  // A folder at the temp file's name makes the exclusive open fail after the backup was made.
+  fs.mkdirSync(tmpName(file));
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
   assert.equal(r.code, 1);
   assert.match(r.err, /could not write the store/);
   assert.match(r.err, /A backup was saved: .*.bak/);
   assert.equal(snapshot(file).text, before.text);
+  assert.ok(fs.statSync(tmpName(file)).isDirectory(), "the folder is not this run's, so it stays");
+  assert.doesNotMatch(r.err, /leftover/);
+});
+
+test("a file already at the temp name is neither written nor removed, and the store is unchanged", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  fs.writeFileSync(tmpName(file), "decoy\n");
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /could not write the store \(EEXIST/);
+  assert.equal(fs.readFileSync(tmpName(file), "utf8"), "decoy\n");
+  assert.equal(snapshot(file).text, before.text);
+});
+
+test("a link already at the temp name is not followed or removed: what it points to is untouched", async (t) => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  const elsewhere = tmp();
+  const victim = path.join(elsewhere, "victim.txt");
+  fs.writeFileSync(victim, "not yours\n");
+  if (!trySymlink(victim, tmpName(file))) return t.skip("this system does not allow symbolic links");
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /could not write the store \(EEXIST/);
+  assert.equal(fs.readFileSync(victim, "utf8"), "not yours\n", "the file outside the store folder is untouched");
+  assert.ok(fs.lstatSync(tmpName(file)).isSymbolicLink(), "the link is not removed");
+  assert.equal(snapshot(file).text, before.text);
+  // A link to a file that does not exist: the exclusive open does not create it through the link.
+  fs.unlinkSync(tmpName(file));
+  const ghost = path.join(elsewhere, "ghost.txt");
+  assert.ok(trySymlink(ghost, tmpName(file)));
+  const again = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+  assert.equal(again.code, 1);
+  assert.equal(fs.existsSync(ghost), false, "nothing was created at the link's target");
+  assert.ok(fs.lstatSync(tmpName(file)).isSymbolicLink());
+  assert.equal(snapshot(file).text, before.text);
+  assert.deepEqual(fs.readdirSync(elsewhere), ["victim.txt"]);
+});
+
+test("a store file that is a symbolic link is refused, and the file it points to is untouched", async (t) => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const elsewhere = tmp();
+  const real = path.join(elsewhere, "token-usage-hub_real-1.json");
+  fs.writeFileSync(real, JSON.stringify({ prefs: { a: 1 } }, null, 2) + "\n");
+  fs.unlinkSync(file);
+  if (!trySymlink(real, file)) return t.skip("this system does not allow symbolic links");
+  const before = fs.readFileSync(real, "utf8");
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /is a symbolic link/);
+  assert.equal(fs.readFileSync(real, "utf8"), before);
+  assert.ok(fs.lstatSync(file).isSymbolicLink(), "the link stays as it was");
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)], "no backup and no temp file beside the link");
+  assert.deepEqual(fs.readdirSync(elsewhere), [path.basename(real)], "none beside the file it points to");
+  // A dry run previews, says --apply would refuse, and suggests no command.
+  const dry = await run(["--claude-dir", cfg]);
+  assert.equal(dry.code, 0, dry.err);
+  assert.match(dry.out, /symbolic link, which --apply refuses/);
+  assert.doesNotMatch(dry.out, /node scripts\/init\.mjs --apply/);
+  // The file itself, named with --store, is accepted.
+  const direct = await run(["--claude-dir", cfg, "--store", real, "--apply", "--confirm-closed"]);
+  assert.equal(direct.code, 0, direct.err);
+  assert.ok(JSON.parse(fs.readFileSync(real, "utf8"))["stats-past"]);
 });
 
 test("the option parser: values, equals form, unknown options, help", async () => {
@@ -748,11 +891,12 @@ test("the option parser: values, equals form, unknown options, help", async () =
   assert.equal(bad.code, 2);
 });
 
-test("the script keeps to its rules: only fs, path, os, readline and url; no network, programs or eval", () => {
+test("the script keeps to its rules: only fs, path, os, readline, url and crypto's randomBytes; no network, programs or eval", () => {
   const text = fs.readFileSync(path.join(HERE, "init.mjs"), "utf8");
   const code = text.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
   const imports = [...code.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(imports, ["node:fs", "node:os", "node:path", "node:readline", "node:url"]);
+  assert.deepEqual(imports, ["node:crypto", "node:fs", "node:os", "node:path", "node:readline", "node:url"]);
+  assert.ok(code.includes('import { randomBytes } from "node:crypto";'), "crypto only for randomBytes");
   const banned = [["fe", "tch\\s*\\("], ["child", "_process"], ["ev", "al\\s*\\("], ["new Fun", "ction"], ["https?", ":\\/\\/"], ["\\bim", "port\\s*\\("], ["requ", "ire\\s*\\("], ["spa", "wn"], ["ex", "ec(Sync|File)?\\s*\\("], ["node:", "(net|http|https|dns|tls|dgram)"], ["Web", "Socket"]];
   for (const [a, b] of banned) assert.ok(!new RegExp(a + b).test(code), `no ${a}${b}`);
   assert.ok(!text.includes("\r"), "LF line endings");

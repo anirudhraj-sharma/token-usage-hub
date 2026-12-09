@@ -344,9 +344,11 @@ ok("no package.json, lock file or node_modules");
 {
   const INIT = "scripts/init.mjs";
   const INIT_TEST = "scripts/init.test.mjs";
-  const INIT_IMPORTS = ["node:fs", "node:path", "node:os", "node:readline", "node:url"];
+  const INIT_IMPORTS = ["node:fs", "node:path", "node:os", "node:readline", "node:url", "node:crypto"];
   const FS_READS = ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "createReadStream", "realpathSync", "accessSync", "opendirSync"];
-  const FS_WRITES = ["writeFileSync", "renameSync", "copyFileSync", "mkdirSync", "unlinkSync"];
+  const FS_WRITES = ["writeFileSync", "renameSync", "copyFileSync", "mkdirSync", "unlinkSync", "openSync"];
+  // Neither a read nor a write: closing a descriptor, and the open flags.
+  const FS_OTHER = ["closeSync", "constants"];
   const INIT_ZERO = [
     // Network.
     ["fetch call", /\bfetch\s*\(/],
@@ -378,7 +380,8 @@ ok("no package.json, lock file or node_modules");
       });
     }
     ok(`${INIT}: no forbidden pattern on a code line`);
-    // Imports: only the five node: modules, and fs only as the default import (so each write is a visible fs.<name>( call).
+    // Imports: only the listed node: modules; fs only as the default import (so each write is a visible
+    // fs.<name>( call), and node:crypto only for randomBytes (the temp file's unguessable name).
     let imports = 0;
     lines.forEach((line, i) => {
       if (isComment(line)) return;
@@ -387,6 +390,7 @@ ok("no package.json, lock file or node_modules");
       imports++;
       if (!INIT_IMPORTS.includes(from[1])) fail(`${INIT}:${i + 1} import of ${from[1]} (allowed: ${INIT_IMPORTS.join(", ")})`);
       if (from[1] === "node:fs" && !/^\s*import\s+fs\s+from\s+["']node:fs["'];?\s*$/.test(line)) fail(`${INIT}:${i + 1} node:fs must be imported as "import fs from \"node:fs\"": ${line.trim()}`);
+      if (from[1] === "node:crypto" && !/^\s*import\s+\{\s*randomBytes\s*\}\s+from\s+["']node:crypto["'];?\s*$/.test(line)) fail(`${INIT}:${i + 1} node:crypto must be imported as "import { randomBytes } from \"node:crypto\"": ${line.trim()}`);
     });
     ok(`${INIT}: ${imports} import(s), all from the allowed node: modules`);
     // File system: every fs.<method> is a listed read or a listed write; fs is never aliased or indexed.
@@ -395,11 +399,33 @@ ok("no package.json, lock file or node_modules");
       if (isComment(line)) return;
       for (const m of line.matchAll(/\bfs\.(\w+)/g)) {
         if (FS_WRITES.includes(m[1])) writes.push(`${i + 1} fs.${m[1]}: ${line.trim().slice(0, 100)}`);
-        else if (!FS_READS.includes(m[1])) fail(`${INIT}:${i + 1} fs.${m[1]} is neither a listed read nor a listed write`);
+        else if (!FS_READS.includes(m[1]) && !FS_OTHER.includes(m[1])) fail(`${INIT}:${i + 1} fs.${m[1]} is neither a listed read nor a listed write`);
       }
       if (/\bfs\s*\[|=\s*fs\s*[;,)]|\}\s*=\s*fs\b/.test(line)) fail(`${INIT}:${i + 1} fs is aliased, destructured or indexed: ${line.trim().slice(0, 110)}`);
     });
     ok(`${INIT}: file system calls limited to reads (${FS_READS.join(", ")}) and writes (${FS_WRITES.join(", ")})`);
+    // No write may create or replace a file through a name something else already holds (CWE-377/59):
+    // a file is opened only with O_CREAT|O_EXCL, written only through that descriptor, the backup is
+    // copied with COPYFILE_EXCL, the temp name carries random bytes, and only a temp file this run
+    // created is removed. Each rule names the exact shape it accepts, and each must find its line.
+    const EXCLUSIVE = [
+      ["fs.openSync( without O_CREAT and O_EXCL", /\bfs\.openSync\(/, (l) => /\bO_CREAT\b/.test(l) && /\bO_EXCL\b/.test(l)],
+      ["fs.writeFileSync( to a path, not to an exclusively opened descriptor", /\bfs\.writeFileSync\(/, (l) => /\bfs\.writeFileSync\(\s*fd\s*,/.test(l)],
+      ["fs.copyFileSync( without COPYFILE_EXCL", /\bfs\.copyFileSync\(/, (l) => /\bfs\.copyFileSync\([^)]*,\s*(1|fs\.constants\.COPYFILE_EXCL)\s*\)/.test(l)],
+      ["fs.unlinkSync( of anything but the temp file this run created", /\bfs\.unlinkSync\(/, (l) => /^\s*if \(tmpCreated\) fs\.unlinkSync\(tmp\);\s*$/.test(l)],
+      ["a temp file name without random bytes and the process id", /init-tmp/, (l) => /randomBytes\(8\)/.test(l) && /process\.pid/.test(l)],
+    ];
+    for (const [name, find, okLine] of EXCLUSIVE) {
+      let seen = 0;
+      lines.forEach((line, i) => {
+        if (isComment(line) || !find.test(line)) return;
+        seen++;
+        if (!okLine(line)) fail(`${INIT}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`);
+      });
+      if (!seen) fail(`${INIT}: no line for the rule "${name}" (the write path changed: read it and update this rule)`);
+    }
+    if (!lines.some((l) => !isComment(l) && /^\s*tmpCreated = true;\s*$/.test(l))) fail(`${INIT}: tmpCreated is never set after the exclusive open`);
+    ok(`${INIT}: files are created only exclusively (O_CREAT|O_EXCL, COPYFILE_EXCL), written only through that descriptor, with a random temp name, and only this run's temp file is removed`);
     console.log(`note ${INIT}: ${writes.length} write call(s), to be read by a person (each must target the store file, its temp file or its backup):` + (writes.length ? "\n       " + writes.join("\n       ") : ""));
     const envs = new Set();
     lines.forEach((line) => !isComment(line) && [...line.matchAll(/process\.env(\.\w+|\[[^\]]*\])?/g)].forEach((m) => envs.add(m[0])));

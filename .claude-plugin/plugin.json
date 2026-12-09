@@ -1,6 +1,6 @@
 {
   "name": "token-usage-hub",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "displayName": "Token Usage Hub",
   "description": "A passive usage HUD above the prompt: context weather, 5-hour and 7-day limits with pace, prompt-cache countdown, /model rewrite warning and subagent costs, seven pill switches and a one-row lean preset, live mid-turn context, cache-bust, heavy-turn and effort insights, expandable into a usage-stats card (six tiles, a 26-week heatmap, a models table) counted in its own store. Strictly read-only: no network, no polling, no file reads, no programs, no commands.",
   "author": {
