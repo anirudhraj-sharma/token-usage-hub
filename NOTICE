@@ -13,7 +13,9 @@ their fixed colours set to read on light and dark pages; a collapsed row and an
 expandable card, with capsule bars in the desktop app; the desktop pills on two
 lines (context and limits; cache, cost, savings and models), with switches for every
 pill, presets and a one-row layout when the chosen pills fit (v1.1.0); live
-mid-turn context, cache-bust, heavy-turn and effort insights (v1.1.0); a manual Compact button; the /hud command; the engine's own
+mid-turn context, cache-bust, heavy-turn and effort insights (v1.1.0); the
+expanded card replaced by usage stats kept in the mod's own store: six tiles, a
+26-week heatmap, a book line and a models table (v1.2.0); a manual Compact button; the /hud command; the engine's own
 prompt-cache figures read first; English by default; /clear and /resume handled.
 
 The NOTICE of augiefra/claude-mods follows, unchanged.

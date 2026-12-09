@@ -9,19 +9,20 @@ Every release keeps these. A change that breaks one is a bug.
 1. **No network, no telemetry.** The module sends nothing anywhere. It names no host (`network.hosts` is `[]`) and calls no HTTP, socket or fetch API.
 2. **No usage-API polling.** It never asks Anthropic's API for usage or token counts. It shows only what Claude Code already pushes to mods after each turn (context size, plan-limit percentages, prompt-cache state, cost estimates).
 3. **No prompts, no answers.** It does not hook `turn.start` or any `prompt.*` event, never reads the text of a prompt or of Claude's answers, and never writes text for the model.
-4. **No files outside its own store.** It reads no settings, credential or project files and starts no programs. Its only persistent data is its own Claude Code store (keys `limits`, `week`, `prefs`, and at most 30 `turns:<session id>` keys pruned after 8 idle days), holding numbers, timestamps, model ids, agent-type labels and, under `prefs`, seven true/false pill switches only. The v1.1.0 insights (cache busts, heavy turns, spend by effort) are kept in memory only.
+4. **No files outside its own store.** It reads no file at all (no settings, credential or project files, no `~/.claude/stats-cache.json`, no transcripts) and starts no programs. Its only persistent data is its own Claude Code store (keys `limits`, `week`, `prefs`, at most 30 `turns:<session id>` keys pruned after 8 idle days, one `stats:<session id>` key per session folded into `stats-past` after 2 idle days, and `stats-past`, whose days older than 27 weeks are dropped), holding numbers, timestamps, day keys, model ids, agent-type labels and, under `prefs`, seven true/false pill switches only. The v1.2.0 usage stats (the card's tiles, heatmap and models table) are counted from the figures Claude Code pushes and kept only in those `stats` keys, so they start on the day v1.2.0 is installed. The v1.1.0 insights (cache busts, heavy turns, spend by effort) are kept in memory only.
 5. **No automatic compaction.** No threshold, timer or event compacts the conversation.
 6. **One path to Claude.** The only call that can send anything to Claude is `$.command.run({ command: "compact" })`, at one place in the code, reached only from the Compact button's `onPress`. It runs the built-in `/compact` command, exactly as if you typed it.
 7. **One display timer.** A single `$.clock.every` refreshes the cache countdown while the prompt cache is warm and the band is shown; it reads only the clock.
 
-`node scripts/audit.mjs` checks 1 to 7 statically (for 4: the store reached only as `$.store.<method>(`, exactly these four keys, each write one fixed line, the session entry's fields fixed, the `prefs` value built only by the seven-boolean `prefsOf`, and a `context` key allowed only on the eight exact pill-switch lines) (it also runs in GitHub Actions on every push), `claude plugin test .` checks them behaviourally, and `claude plugin validate . --json` shows the engine's own list of what the module can reach. See "Verify it yourself" in the README.
+`node scripts/audit.mjs` checks 1 to 7 statically (for 4: no `$.fs` call; the store reached only as `$.store.<method>(`, exactly these six keys, each write one fixed line, the session entry's fields fixed, the `prefs` value built only by the seven-boolean `prefsOf`, the stats key only `stats:<session id>`, a stats day one fixed numbers-only shape added to only by `countMessage` and `countUsage`, both stats writes cleaned on the way out by the line-for-line fixed `daysOf`, no store key changed in place, and a `context` key allowed only on the eight exact pill-switch lines) (it also runs in GitHub Actions on every push), `claude plugin test .` checks them behaviourally, and `claude plugin validate . --json` shows the engine's own list of what the module can reach. See "Verify it yourself" in the README.
 
 ## Supported versions
 
 | Version | Supported |
 | --- | --- |
-| 1.1.x | Yes |
-| 1.0.x | Yes, until 1.2.0 |
+| 1.2.x | Yes |
+| 1.1.x | Yes, until 1.3.0 |
+| 1.0.x | No |
 
 ## Reporting a vulnerability
 

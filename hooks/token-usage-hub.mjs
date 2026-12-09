@@ -4,8 +4,9 @@
 // Token Usage Hub: a passive usage HUD above the Claude Code prompt.
 //   Collapsed (default), one row:
 //   ☀ 107k ▂▃▅ ↑6.3k │ ≈ $4.32 (+$0.84) │ 5h ━━╍─── 42% ↻14:30 │ 7d ━━━─── 31% ↻Sat │ cache 38 min │ 7 agents   ▲
-//   Expanded: a card with Context, 5-hour and 7-day bars, the prompt cache, the session and its
-//   subagents, and a manual Compact button.
+//   Expanded: a usage-stats card (Overview and Models tabs, All / 30d / 7d ranges, six tiles, a
+//   26-week heatmap, a book line, a models table), counted in the mod's own store from the
+//   figures Claude Code pushes, with a manual Compact button and the pill switches.
 //
 // NOTICE OF MODIFICATION (Apache License 2.0, section 4(b)):
 //   This file was modified by anirudhraj-sharma in 2026 from token-weather-usage.mjs v3.20.0
@@ -16,7 +17,8 @@
 //   expanded card, drawn with capsule bars in the desktop app; the desktop pills on two lines
 //   (context and limits; cache, cost, savings and models), or one when five or fewer are on and
 //   fit, with a switch for every pill and two presets; live mid-turn context; cache-bust,
-//   heavy-turn and effort insights kept in memory;
+//   heavy-turn and effort insights kept in memory; the expanded card replaced by usage stats
+//   kept in the mod's own store (six tiles, a 26-week heatmap, a book line, a models table);
 //   a manual Compact button; the /hud command; the engine's own prompt-cache figures read
 //   first; English by default; /clear and /resume handled.
 //
@@ -29,6 +31,10 @@
 //   (https://github.com/davila7/claude-code-templates, MIT), without copying its code.
 // Agents card, its tool lines and last batch: adapted from Anji Xu's agentpane
 //   (https://github.com/xuanji86/claude-agentpane, MIT): latestBatch, batchReceipt, toolParts.
+//
+// The stats card's layout (six tiles, a 26-week heatmap, a book comparison): after the idea of
+//   Timur Muidinov's claude-usage-tile (https://github.com/lettimknow/claude-usage-tile, MIT),
+//   without copying its code; its figures come from the mod's store, never from a file.
 //
 // Collapse toggle, Compact deferral, card layout and bars of boxes: adapted from usage-quota by
 //   Anant Raghunath (anantraghunath/claude-code-usage-quota-mod at commit 5444bb3), MIT License,
@@ -50,6 +56,10 @@ import { atom, read, update } from "claude-code";
 // Per session, kept through a hot reload; written only by a press or by /hud.
 const isExpanded = atom({ plugin: "token-usage-hub", key: "expanded" }, false);
 const isHidden = atom({ plugin: "token-usage-hub", key: "hidden" }, false);
+// The card's tab ("overview" or "models") and range ("all", "30" or "7" days): per session,
+// written only by a press of the card's own buttons.
+const cardTab = atom({ plugin: "token-usage-hub", key: "tab" }, "overview");
+const cardRange = atom({ plugin: "token-usage-hub", key: "range" }, "all");
 // Which of the seven pills show (and the terminal row's matching parts). Kept across sessions in
 // the store under "prefs", as seven booleans and nothing else; written only by a press of the
 // card's switches or presets, or by /hud toggle and /hud preset.
@@ -513,6 +523,61 @@ const DESK_TEXT = {
 };
 let D = DESK_TEXT.en;
 
+// The expanded card's words: its tabs, ranges, six tiles, the book line and the models table.
+// Book sizes are rough token counts of the whole text (about 1.3 tokens a word).
+const BOOK_TOKENS = [38_000, 39_000, 61_000, 124_000, 268_000, 763_000];
+const STATS_TEXT = {
+  en: {
+    tabs: { overview: "Overview", models: "Models" },
+    ranges: { all: "All", 30: "30d", 7: "7d" },
+    tiles: { tokens: "Total tokens", messages: "Messages", sessions: "Sessions", active: "Active days", peak: "Peak hour", favorite: "Favorite model" },
+    group: (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ","),
+    hour: (h) => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? "AM" : "PM"}`,
+    books: ["A Christmas Carol", "Animal Farm", "The Great Gatsby", "The Hobbit", "Moby-Dick", "War and Peace"],
+    more: (times, book) => `You've used ~${times}× more tokens than ${book}.`,
+    part: (pct, book) => `So far, about ${pct}% of the tokens in ${book}.`,
+    heatAlt: (n) => `Activity over the last 26 weeks: ${n} active days`,
+    table: { model: "Model", input: "Input", output: "Output", read: "Cache read", write: "Cache write", cost: "≈ Cost" },
+    others: "Others",
+    spent: (usd, saved) => `Total spent ${usd} · saved ${saved} by the prompt cache`,
+    none: "Nothing counted in this range yet: counts start with this version.",
+    cold: "Cold cache: compact first",
+  },
+  fr: {
+    tabs: { overview: "Aperçu", models: "Modèles" },
+    ranges: { all: "Tout", 30: "30 j", 7: "7 j" },
+    tiles: { tokens: "Tokens au total", messages: "Messages", sessions: "Sessions", active: "Jours actifs", peak: "Heure de pointe", favorite: "Modèle favori" },
+    group: (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " "),
+    hour: (h) => `${h} h`,
+    books: ["Un chant de Noël", "La Ferme des animaux", "Gatsby le Magnifique", "Le Hobbit", "Moby Dick", "Guerre et Paix"],
+    more: (times, book) => `Environ ${times} fois plus de tokens que ${book}.`,
+    part: (pct, book) => `Pour l'instant, environ ${pct} % des tokens de ${book}.`,
+    heatAlt: (n) => `Activité des 26 dernières semaines : ${n} jours actifs`,
+    table: { model: "Modèle", input: "Entrée", output: "Sortie", read: "Lu cache", write: "Écrit cache", cost: "≈ Coût" },
+    others: "Autres",
+    spent: (usd, saved) => `Dépensé ${usd} · économisé ${saved} grâce au cache`,
+    none: "Rien de compté sur cette période : le compte commence avec cette version.",
+    cold: "Cache froid : compacter d'abord",
+  },
+  ru: {
+    tabs: { overview: "Обзор", models: "Модели" },
+    ranges: { all: "Всё", 30: "30 д", 7: "7 д" },
+    tiles: { tokens: "Всего токенов", messages: "Сообщения", sessions: "Сессии", active: "Активные дни", peak: "Пиковый час", favorite: "Любимая модель" },
+    group: (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " "),
+    hour: (h) => `${h}:00`,
+    books: ["«Рождественская песнь»", "«Скотный двор»", "«Великий Гэтсби»", "«Хоббит»", "«Моби Дик»", "«Война и мир»"],
+    more: (times, book) => `Примерно в ${times} раз больше токенов, чем в книге ${book}.`,
+    part: (pct, book) => `Пока примерно ${pct} % токенов книги ${book}.`,
+    heatAlt: (n) => `Активность за 26 недель: активных дней ${n}`,
+    table: { model: "Модель", input: "Ввод", output: "Вывод", read: "Из кэша", write: "В кэш", cost: "≈ Цена" },
+    others: "Другие",
+    spent: (usd, saved) => `Потрачено ${usd} · кэш сэкономил ${saved}`,
+    none: "За этот период пока ничего: счёт начинается с этой версии.",
+    cold: "Кэш остыл: сначала сжать",
+  },
+};
+let S = STATS_TEXT.en;
+
 // Russian plural: 1 агент, 2 агента, 5 агентов.
 function plural(n, one, few, many) {
   const m10 = n % 10;
@@ -535,9 +600,6 @@ function approx(usd) {
 // ---------- Colours: theme keys only, so light and dark themes both read ----------
 
 const TONES = { calm: "success", fast: "warning", alert: "error" };
-const TRACK = "inactive";
-const MARGIN = "subtle";
-
 // ---------- Context weather (Token Weather) ----------
 
 const HISTORY = 12;
@@ -776,9 +838,6 @@ let engineCollapsed = false;
 const SEP = " │ ";
 const TEXT_CELLS = 6;
 const TOGGLE_CELLS = 3;
-const LABEL_CELLS = 9;
-const VALUE_CELLS = 6;
-const SPLIT_AT = 100;
 
 // ---------- Hooks ----------
 
@@ -791,9 +850,11 @@ export function register(on, options) {
       const lang = await languageOf($, language);
       T = TEXT[lang] ?? TEXT.en;
       D = DESK_TEXT[lang] ?? DESK_TEXT.en;
+      S = STATS_TEXT[lang] ?? STATS_TEXT.en;
     } catch {
       T = TEXT.en;
       D = DESK_TEXT.en;
+      S = STATS_TEXT.en;
     }
     // Registered before the session goes on; a refusal (an older build, a name taken) leaves
     // the band working without the command.
@@ -819,6 +880,11 @@ export function register(on, options) {
       cacheEnv = await cacheEnvOf($);
       turnsKey = TURNS_PREFIX + (await $.session.id());
       await restoreTurns($);
+      statsKey = STATS_PREFIX + (await $.session.id());
+      myStats = emptyStats();
+      savedDays = null;
+      startFolded = false;
+      await loadStats($, true);
       const usage = await $.session.usage();
       takeUsage(usage);
       await refreshAgents($);
@@ -852,6 +918,10 @@ export function register(on, options) {
         // The process goes on with another conversation: nothing is saved under the old key,
         // and the next event reads the new session's id.
         turnsKey = null;
+        statsKey = null;
+        myStats = emptyStats();
+        savedDays = null;
+        startFolded = false;
         sessionDirty = true;
         resetSession();
         hiddenNow = false;
@@ -920,7 +990,7 @@ export function register(on, options) {
         // The turn's first request opens its count: the context and cost it started from.
         if (!turnNow) {
           const reading = currentReading();
-          turnNow = { steps: 0, tokens0: reading?.tokens > 0 ? reading.tokens : null, cost0: cost, spend0: spend.usd };
+          turnNow = { at, steps: 0, tokens0: reading?.tokens > 0 ? reading.tokens : null, cost0: cost, spend0: spend.usd };
         }
         turnNow.steps += 1;
         recordRequest(at, result.usage, e.model, e.effort);
@@ -957,6 +1027,7 @@ export function register(on, options) {
         await refreshAgents($);
         nameTeam();
         await saveTurns($);
+        await saveStats($);
         $.ui.invalidate("ui.render");
         return result;
       }
@@ -987,12 +1058,16 @@ export function register(on, options) {
       // The turn ends: its requests, the context it gained, what it cost. The next turn's own
       // figures replace them, so a warning clears after a normal turn.
       if (turnNow) {
+        // The prompt that started the turn, counted at its first request.
+        countMessage(turnNow.at);
         const reading = readings[readings.length - 1];
         const usdNow = cost !== null && turnNow.cost0 !== null ? Math.max(0, cost - turnNow.cost0) : lastPrompt ?? 0;
         turnLast = { steps: turnNow.steps, tokens: before !== null && reading ? Math.max(0, reading.tokens - before) : 0, usd: Math.max(usdNow, spend.usd - turnNow.spend0) };
         turnNow = null;
       }
       await saveTurns($);
+      await saveStats($);
+      if ((await $.clock.now()) - others.at > STATS_REFRESH) await loadStats($, false);
       syncTick($, await $.clock.now());
       $.ui.invalidate("ui.render");
     } catch {
@@ -1083,6 +1158,7 @@ export function register(on, options) {
     } else if (arg === "expand" || arg === "open") {
       await setHidden($, false);
       await adoptShared($);
+      await loadStats($, false);
       await update($, isExpanded, () => true);
       text = T.hud.expanded;
     } else if (arg === "collapse" || arg === "close") {
@@ -1174,6 +1250,11 @@ async function ensureSession($) {
   try {
     turnsKey = TURNS_PREFIX + (await $.session.id());
     await restoreTurns($);
+    statsKey = STATS_PREFIX + (await $.session.id());
+    myStats = emptyStats();
+    savedDays = null;
+    startFolded = false;
+    await loadStats($, true);
     takeUsage(await $.session.usage());
     await refreshAgents($);
     nameTeam();
@@ -1352,6 +1433,350 @@ async function saveTurns($) {
   } catch {
     // Not saved this turn: the bars come back on the next one.
   }
+}
+
+// ---------- Usage stats: day by day, in the mod's own store ----------
+//
+// Each session keeps one entry under stats:<session id>: per local day, the messages (your
+// prompts and the main thread's replies), the hour each came, and per model the requests, the
+// token counts and their cost at list prices, with what the prompt cache saved. Numbers and model
+// ids only. A session idle for two days folds into one "stats-past" entry; days older than 27
+// weeks go. Nothing else is read: no file, so the heatmap fills from the day this version runs.
+
+const STATS_PREFIX = "stats:";
+const PAST_KEY = "stats-past";
+const STATS_VERSION = 1;
+const STATS_WEEKS = 26;
+const STATS_KEEP_DAYS = (STATS_WEEKS + 1) * 7;
+const STATS_FOLD = 2 * DAY;
+const STATS_REFRESH = 5 * MINUTE;
+const PAST_IDS = 400;
+const DAY_MODELS = 12;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const NOT_KEYS = ["__proto__", "constructor", "prototype"];
+let statsKey = null;
+// This session's days, and every other session's with the past entry's, merged.
+let myStats = emptyStats();
+let others = { at: 0, days: {}, starts: {} };
+// This session's days as last written (JSON), or null before the first write: if another
+// session folds this key while this one lives on, the next save writes only what came since.
+let savedDays = null;
+// True once this session's start is held by the past entry (its key was folded): it counts once.
+let startFolded = false;
+
+function emptyStats() {
+  return { start: "", days: {} };
+}
+
+// One day's record: messages, messages per hour, per model [requests, input, output, cache read,
+// cache write, ≈ USD], and ≈ USD the prompt cache saved.
+function blankDay() {
+  return { m: 0, h: new Array(24).fill(0), u: {}, v: 0 };
+}
+
+// The local calendar day, "2026-12-09".
+function dayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// The local calendar day `n` days before the day of `ms`, by the calendar (a day across a
+// daylight-saving change is 23 or 25 hours, so never `ms - n * DAY`).
+function daysBack(ms, n) {
+  const d = new Date(ms);
+  return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - n, 12).getTime());
+}
+
+// A count: a finite number from 0 to 1e15, else 0 (a damaged value can never sum to Infinity).
+const NUMBER_CAP = 1e15;
+const count = (v) => (Number.isFinite(v) && v >= 0 ? Math.min(v, NUMBER_CAP) : 0);
+
+// A day key, or "".
+const dayOnly = (k) => (typeof k === "string" && DAY_RE.test(k) ? k : "");
+
+// A model id fit to be a key: the price table's spelling, else "other".
+function modelKey(model) {
+  const id = modelId(model);
+  return MODEL_RE.test(id) && !NOT_KEYS.includes(id) ? id : "other";
+}
+
+function dayAt(at) {
+  const k = dayKey(at);
+  if (!myStats.start) myStats.start = k;
+  if (!Object.prototype.hasOwnProperty.call(myStats.days, k)) myStats.days[k] = blankDay();
+  return myStats.days[k];
+}
+
+function countMessage(at) {
+  if (!(at > 0)) return;
+  const d = dayAt(at);
+  d.m += 1;
+  d.h[new Date(at).getHours()] += 1;
+}
+
+function countUsage(at, model, u, usd, saved) {
+  if (!(at > 0)) return;
+  const d = dayAt(at);
+  let id = modelKey(model);
+  if (!Object.prototype.hasOwnProperty.call(d.u, id) && Object.keys(d.u).length >= DAY_MODELS) id = "other";
+  if (!Object.prototype.hasOwnProperty.call(d.u, id)) d.u[id] = [0, 0, 0, 0, 0, 0];
+  const row = d.u[id];
+  row[0] += 1;
+  row[1] += count(u.input);
+  row[2] += count(u.output);
+  row[3] += count(u.read);
+  row[4] += count(u.write);
+  row[5] += count(usd);
+  d.v += count(saved);
+}
+
+// Stored days, rebuilt field by field: a day key, numbers that are numbers, model ids that are
+// ids; days older than `oldest` dropped.
+function daysOf(raw, oldest) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, d] of Object.entries(raw)) {
+    if (!DAY_RE.test(k) || k < oldest || !d || typeof d !== "object") continue;
+    const day = blankDay();
+    day.m = count(d.m);
+    day.v = count(d.v);
+    if (Array.isArray(d.h)) for (let i = 0; i < 24; i++) day.h[i] = count(d.h[i]);
+    if (d.u && typeof d.u === "object") {
+      for (const [id, row] of Object.entries(d.u).slice(0, 200)) {
+        if (modelKey(id) !== id || !Array.isArray(row)) continue;
+        // Past the cap, a model joins "other": merged days never lose a model's figures.
+        const key = Object.prototype.hasOwnProperty.call(day.u, id) || Object.keys(day.u).length < DAY_MODELS ? id : "other";
+        if (!Object.prototype.hasOwnProperty.call(day.u, key)) day.u[key] = [0, 0, 0, 0, 0, 0];
+        for (let i = 0; i < 6; i++) day.u[key][i] = count(day.u[key][i] + count(row[i]));
+      }
+    }
+    out[k] = day;
+  }
+  return out;
+}
+
+// A session's stored entry, or null when damaged, of another version, or all older than kept.
+function statsOf(s, oldest) {
+  if (!s || typeof s !== "object" || s.v !== STATS_VERSION || !Number.isFinite(s.at)) return null;
+  const start = typeof s.start === "string" && DAY_RE.test(s.start) ? s.start : "";
+  const days = daysOf(s.days, oldest);
+  const kept = Object.keys(days).sort();
+  if (!start || kept.length === 0) return null;
+  // A start whose day has gone counts on the oldest day kept.
+  return { at: s.at, start: start < kept[0] ? kept[0] : start, days };
+}
+
+// The past entry: the sessions folded in (key and the time of the entry folded), sessions
+// started per day, and the days.
+function pastOf(s, oldest) {
+  const past = { ids: [], starts: {}, days: {} };
+  if (!s || typeof s !== "object" || s.v !== STATS_VERSION) return past;
+  if (Array.isArray(s.ids)) {
+    past.ids = s.ids.filter((x) => Array.isArray(x) && typeof x[0] === "string" && x[0].startsWith(STATS_PREFIX) && x[0].length <= 120 && Number.isFinite(x[1])).map((x) => [x[0], x[1]]).slice(-PAST_IDS);
+  }
+  if (s.starts && typeof s.starts === "object") for (const [k, n] of Object.entries(s.starts)) if (DAY_RE.test(k) && k >= oldest && count(n) > 0) past.starts[k] = count(n);
+  past.days = daysOf(s.days, oldest);
+  return past;
+}
+
+function addDays(into, days) {
+  for (const [k, d] of Object.entries(days)) {
+    if (!Object.prototype.hasOwnProperty.call(into, k)) into[k] = blankDay();
+    const t = into[k];
+    t.m += d.m;
+    t.v += d.v;
+    for (let i = 0; i < 24; i++) t.h[i] += d.h[i];
+    for (const [id, row] of Object.entries(d.u)) {
+      if (!Object.prototype.hasOwnProperty.call(t.u, id)) t.u[id] = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < 6; i++) t.u[id][i] += row[i];
+    }
+  }
+}
+
+// Takes `days` back out of `from` (what a fold already holds); a day left empty goes.
+function subtractDays(from, days) {
+  for (const [k, d] of Object.entries(days)) {
+    if (!Object.prototype.hasOwnProperty.call(from, k)) continue;
+    const t = from[k];
+    t.m = Math.max(0, t.m - d.m);
+    t.v = Math.max(0, t.v - d.v);
+    for (let i = 0; i < 24; i++) t.h[i] = Math.max(0, t.h[i] - d.h[i]);
+    for (const [id, row] of Object.entries(d.u)) {
+      if (!Object.prototype.hasOwnProperty.call(t.u, id)) continue;
+      for (let i = 0; i < 6; i++) t.u[id][i] = Math.max(0, t.u[id][i] - row[i]);
+      if (t.u[id][0] === 0) delete t.u[id];
+    }
+    if (t.m === 0 && Object.keys(t.u).length === 0) delete from[k];
+  }
+}
+
+function addStarts(into, starts) {
+  for (const [k, n] of Object.entries(starts)) into[k] = (Object.prototype.hasOwnProperty.call(into, k) ? into[k] : 0) + n;
+}
+
+// Reads every session's entry and the past entry; `own` also restores this session's (a reload).
+// Sessions idle for two days fold into the past entry: their keys go only once a read-back shows
+// the fold kept, so two sessions folding at once never count a session twice or lose it.
+async function loadStats($, own) {
+  const now = await $.clock.now();
+  const oldest = daysBack(now, STATS_KEEP_DAYS);
+  const merged = { at: now, days: {}, starts: {} };
+  const fold = [];
+  let past = pastOf(null, oldest);
+  try {
+    past = pastOf(await $.store.get(PAST_KEY), oldest);
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith(STATS_PREFIX)) continue;
+      const entry = statsOf(await $.store.get(key), oldest);
+      const folded = past.ids.find(([k]) => k === key);
+      if (key === statsKey) {
+        if (folded) startFolded = true;
+        if (own && entry) {
+          myStats = { start: entry.start, days: entry.days };
+          savedDays = JSON.stringify(entry.days);
+        }
+        continue;
+      }
+      if (!entry || (folded && entry.at <= folded[1])) await $.store.delete(key);
+      else if (now - entry.at > STATS_FOLD) fold.push([key, entry]);
+      else {
+        addDays(merged.days, entry.days);
+        // A key folded before and used again: its start is already in the past entry.
+        if (!folded) addStarts(merged.starts, { [entry.start]: 1 });
+      }
+    }
+    if (fold.length > 0) {
+      for (const [key, entry] of fold) {
+        addDays(past.days, entry.days);
+        if (!past.ids.some(([k]) => k === key)) addStarts(past.starts, { [entry.start]: 1 });
+        past.ids = past.ids.filter(([k]) => k !== key);
+        past.ids.push([key, entry.at]);
+      }
+      past.ids = past.ids.slice(-PAST_IDS);
+      await $.store.set(PAST_KEY, { v: STATS_VERSION, ids: past.ids, starts: past.starts, days: daysOf(past.days, oldest) });
+      const kept = pastOf(await $.store.get(PAST_KEY), oldest);
+      for (const [key, entry] of fold) {
+        if (kept.ids.some(([k, at]) => k === key && at === entry.at)) await $.store.delete(key);
+        else {
+          // Another session's write won: this one counts it here and folds it next time.
+          addDays(merged.days, entry.days);
+          if (!kept.ids.some(([k]) => k === key)) addStarts(merged.starts, { [entry.start]: 1 });
+        }
+      }
+      past = kept;
+    }
+  } catch {
+    // An unreadable store: the card shows this session's own days.
+  }
+  addDays(merged.days, past.days);
+  addStarts(merged.starts, past.starts);
+  others = merged;
+}
+
+async function saveStats($) {
+  if (!statsKey || sessionDirty || !myStats.start) return;
+  try {
+    const oldest = daysBack(await $.clock.now(), STATS_KEEP_DAYS);
+    // Written before but gone now: another session folded this key into the past entry, which
+    // holds every day as last written. Only what came since is this key's to write.
+    if (savedDays !== null) {
+      const stored = await $.store.get(statsKey);
+      if (stored === undefined || stored === null) {
+        subtractDays(myStats.days, daysOf(JSON.parse(savedDays), ""));
+        startFolded = true;
+      }
+    }
+    for (const k of Object.keys(myStats.days)) if (k < oldest) delete myStats.days[k];
+    const kept = Object.keys(myStats.days).sort();
+    if (kept.length === 0) return;
+    if (myStats.start < kept[0]) myStats.start = kept[0];
+    // Rebuilt on the way out as on the way in: numbers, day keys and model ids only.
+    await $.store.set(statsKey, { v: STATS_VERSION, at: await $.clock.now(), start: dayOnly(myStats.start), days: daysOf(myStats.days, oldest) });
+    savedDays = JSON.stringify(myStats.days);
+  } catch {
+    // Not saved this turn: the next turn's save carries it.
+  }
+}
+
+// Every session's days and this one's, over a range ("all" is the 26 weeks the heatmap shows):
+// the six tiles' figures, the models table, and each day's tokens for the heatmap.
+function statsView(range, now) {
+  const today = dayKey(now);
+  const span = range === "7" ? 7 : range === "30" ? 30 : STATS_WEEKS * 7;
+  const from = daysBack(now, span - 1);
+  const days = {};
+  addDays(days, others.days);
+  addDays(days, myStats.days);
+  const starts = { ...others.starts };
+  if (myStats.start && !startFolded) addStarts(starts, { [myStats.start]: 1 });
+  const v = { tokens: 0, usd: 0, saved: 0, messages: 0, sessions: 0, active: 0, peak: -1, favorite: "", models: [], perDay: {} };
+  const hours = new Array(24).fill(0);
+  const models = {};
+  for (const [k, d] of Object.entries(days)) {
+    let tokens = 0;
+    for (const row of Object.values(d.u)) tokens += row[1] + row[2] + row[3] + row[4];
+    v.perDay[k] = tokens;
+    if (k < from || k > today) continue;
+    if (d.m > 0 || tokens > 0) v.active += 1;
+    v.tokens += tokens;
+    v.messages += d.m;
+    v.saved += d.v;
+    for (let i = 0; i < 24; i++) hours[i] += d.h[i];
+    for (const [id, row] of Object.entries(d.u)) {
+      if (!Object.prototype.hasOwnProperty.call(models, id)) models[id] = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < 6; i++) models[id][i] += row[i];
+      v.usd += row[5];
+    }
+  }
+  for (const [k, n] of Object.entries(starts)) if (k >= from && k <= today) v.sessions += n;
+  const top = Math.max(...hours);
+  if (top > 0) v.peak = hours.indexOf(top);
+  v.models = Object.entries(models).sort((a, b) => b[1][5] - a[1][5] || b[1][0] - a[1][0]);
+  const byRequests = [...v.models].sort((a, b) => b[1][0] - a[1][0]);
+  if (byRequests.length > 0 && byRequests[0][1][0] > 0) v.favorite = byRequests[0][0];
+  return v;
+}
+
+// 4.1B, 12.3M, 45.6k, 950.
+function bigShort(n) {
+  if (n >= 1e9) return `${+(n / 1e9).toFixed(1)}B`;
+  return short(n);
+}
+
+// "≈ $3.0k" from a thousand dollars, else the usual "≈ $2.32".
+function moneyBig(usd) {
+  return usd >= 1000 ? D.costShort(`${+(usd / 1000).toFixed(1)}k`) : approx(usd);
+}
+
+// The book line: a classic picked by the day, and how many of it the range's tokens make.
+function bookLine(tokens, now) {
+  if (!(tokens > 0)) return "";
+  const i = Math.floor(now / DAY) % BOOK_TOKENS.length;
+  const ratio = tokens / BOOK_TOKENS[i];
+  if (ratio >= 2) return S.more(S.group(ratio), S.books[i]);
+  return S.part(Math.max(1, Math.round(ratio * 100)), S.books[i]);
+}
+
+// The heatmap's 26 weeks: one column a week, Sunday on top, the last column this week; each
+// day a level from 0 (none) to 4, by its tokens against the busiest day's (-1: not yet come).
+// Each cell's day comes from the calendar, so a daylight-saving change never shifts a day.
+function heatLevels(perDay, now) {
+  const today = new Date(now).getDay();
+  const grid = [];
+  let top = 0;
+  for (let w = 0; w < STATS_WEEKS; w++) {
+    const col = [];
+    for (let d = 0; d < 7; d++) {
+      const back = (STATS_WEEKS - 1 - w) * 7 + (today - d);
+      const k = back < 0 ? "" : daysBack(now, back);
+      const tokens = back < 0 ? -1 : Object.prototype.hasOwnProperty.call(perDay, k) ? perDay[k] : 0;
+      col.push(tokens);
+      top = Math.max(top, tokens);
+    }
+    grid.push(col);
+  }
+  return grid.map((col) => col.map((t) => (t < 0 ? -1 : t === 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((t / top) * 4))))));
 }
 
 // ---------- Limits: shared reading ----------
@@ -1651,7 +2076,8 @@ function recordRequest(at, usage, model, effort) {
     if (missed) cur.cause = cur.model !== prev.model ? "model" : gap >= ttlMs() ? "lapsed" : "prefix";
   }
   const price = priceOf(cur.model, promptOf(cur));
-  if (price) savedUsd += (cur.read * (price.input - price.read)) / 1e6;
+  const cacheSaved = price ? (cur.read * (price.input - price.read)) / 1e6 : 0;
+  savedUsd += cacheSaved;
   // A bust: a miss, or the full rewrite after a compaction. Counted with what its write cost.
   if (cur.cause || (afterCompact && cur.write > MISS_WRITE)) {
     busts.n += 1;
@@ -1672,6 +2098,9 @@ function recordRequest(at, usage, model, effort) {
   spend.tokens += tokens;
   spend.outTokens += output;
   if (price) spend.outUsd += (output * OUTPUT * price.input) / 1e6;
+  // The day's counts: this reply, and its tokens under its model.
+  countMessage(at);
+  countUsage(at, cur.model, { input: cur.fresh, output, read: cur.read, write: cur.write }, usd, cacheSaved);
   cache = cur;
   mainTotals.input += cur.fresh;
   mainTotals.read += cur.read;
@@ -2071,8 +2500,10 @@ function recordAgentStep(id, at, usage, model, effort) {
   if (effort !== undefined && effort !== null) a.effort = effort;
   for (const k of ["input", "read", "write", "output"]) a[k] += u[k];
   const price = priceOf(a.model, u.input + u.read + u.write);
-  if (price) a.usd += requestCost(price, u, TTL["5m"]);
+  const usd = price ? requestCost(price, u, TTL["5m"]) : 0;
+  if (price) a.usd += usd;
   else a.priced = false;
+  countUsage(at, a.model, u, usd, price ? (u.read * (price.input - price.read)) / 1e6 : 0);
 }
 
 function requestCost(price, u, ttl) {
@@ -2441,7 +2872,10 @@ function toggleButton(Button, $, expanded) {
     onPress: async () => {
       // From the state, not this drawing's value.
       const open = !((await read($, isExpanded)) === true);
-      if (open) await adoptShared($);
+      if (open) {
+        await adoptShared($);
+        await loadStats($, false);
+      }
       await update($, isExpanded, () => open);
     },
   });
@@ -2457,215 +2891,6 @@ function drawRow({ Box, Text, Button }, $, columns, now) {
       Box({ key: "tog", flexShrink: 0, marginLeft: 1, children: [toggleButton(Button, $, false)] }),
     ],
   });
-}
-
-// ---------- The expanded card ----------
-
-// A bar of boxes: up to four runs of cells, each a theme colour.
-function boxBar(Box, Text, key, segments, cells) {
-  const parts = segments.filter((s) => s.cells > 0);
-  return Box({
-    key,
-    flexDirection: "row",
-    width: cells,
-    flexShrink: 0,
-    children: parts.map((s, i) => Box({ key: `${key}${i}`, width: s.cells, backgroundColor: s.color, children: [Text({ children: " ".repeat(s.cells) })] })),
-  });
-}
-
-// A limit's bar: within time in green (or red past 90% used), ahead of time in the tone's
-// colour, the margin left by time in the subtle colour, the rest as track.
-function limitSegments(g, cells) {
-  const used = Math.min(cells, Math.round((bound(g.used) / 100) * cells));
-  if (g.elapsed === null) return [{ cells: used, color: TONES[g.tone] }, { cells: cells - used, color: TRACK }];
-  const time = Math.min(cells, Math.round((g.elapsed / 100) * cells));
-  const fill = g.used >= USED_ALERT ? TONES.alert : TONES.calm;
-  if (used <= time) return [{ cells: used, color: fill }, { cells: time - used, color: MARGIN }, { cells: cells - time, color: TRACK }];
-  return [{ cells: time, color: fill }, { cells: used - time, color: TONES[g.tone] }, { cells: cells - used, color: TRACK }];
-}
-
-function textLine(Text, runs, wrap = "truncate-end") {
-  return Text({ wrap, children: drawRuns(Text, runs) });
-}
-
-function barRow(el, key, label, segments, cells, value) {
-  const { Box, Text } = el;
-  return Box({
-    key,
-    flexDirection: "row",
-    children: [
-      Box({ key: `${key}l`, width: LABEL_CELLS, flexShrink: 0, children: [Text({ bold: true, wrap: "truncate-end", children: label })] }),
-      boxBar(Box, Text, `${key}b`, segments, cells),
-      Box({ key: `${key}v`, marginLeft: 1, flexShrink: 0, children: [textLine(Text, [value])] }),
-    ],
-  });
-}
-
-function compactControl(el, $, props) {
-  const { Text, Button } = el;
-  if (props.view?.agentId) return null;
-  if (pressPending || runInFlight) return Text({ dimColor: true, children: T.hud.compacting });
-  if (busyNow()) return Text({ dimColor: true, children: T.hud.compactWaits });
-  return Button({ key: "compact", label: T.hud.compact, onPress: () => compactPress($) });
-}
-
-function contextSection(el, $, props, cells, now) {
-  const { Box, Text } = el;
-  const cur = currentReading();
-  if (!cur) return [];
-  const f = forecastFor(cur.percent);
-  const used = Math.min(cells, Math.round((bound(cur.percent) / 100) * cells));
-  const head = barRow(el, "ctx", T.hud.contextLabel, [{ cells: used, color: f.color }, { cells: cells - used, color: TRACK }], cells, run(T.percent(cur.percent), { bold: true, color: f.color }));
-  const details = [run(f.icon, { color: f.color, bold: true }), run(` ${T.weather[f.id]} · ${T.hud.ofWindow(short(cur.tokens), short(cur.window))}`, { dim: true })];
-  if (readings.length >= 2) {
-    const glyphs = sparkGlyphs();
-    const lastGlyph = glyphs.pop();
-    details.push(run(" · ", { dim: true }));
-    if (glyphs.length > 0) details.push(run(glyphs.join(""), { dim: true, mono: true }));
-    details.push(run(lastGlyph, { color: f.color, mono: true }));
-    const trend = trendWord();
-    if (trend) details.push(run(` ${trend}`, { dim: true }));
-  }
-  const control = compactControl(el, $, props);
-  const extra = contextNotes(el, now);
-  const second = Box({
-    key: "ctxd",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    children: [
-      Box({ key: "ctxt", flexShrink: 1, children: [textLine(Text, details)] }),
-      ...(control ? [Box({ key: "ctxc", flexShrink: 0, marginLeft: 1, children: [control] })] : []),
-    ],
-  });
-  return [head, second, ...extra];
-}
-
-// Under the Context row of the card: the heavy-turn warning, and the cold-compact nudge beside
-// the Compact button. Read-only: neither runs anything.
-function contextNotes(el, now) {
-  const { Text } = el;
-  const rows = [];
-  const heavy = heavyLine();
-  if (heavy) rows.push(Text({ key: "ctxh", color: TONES.fast, wrap: "wrap", children: heavy }));
-  const nudge = coldNudge(cacheInfo(now));
-  if (nudge) rows.push(Text({ key: "ctxn", color: TONES.fast, wrap: "wrap", children: nudge }));
-  return rows;
-}
-
-// A limit's notes under its bar: reset, pace or warning, day budget, today, how old.
-function limitNotes(g, now) {
-  const notes = [];
-  if (Number.isFinite(g.resetMs)) notes.push(run(T.hud.resets(g.kind === "five_hour" ? clockTime(g.resetMs) : `${dateOf(g.resetMs)} ${clockTime(g.resetMs)}`), { dim: true }));
-  if (g.used >= 100) notes.push(run(T.hud.reached, { bold: true, color: TONES.alert }));
-  else if (g.kind === "five_hour") {
-    const p = fiveHourPace(g, now);
-    if (p?.at) notes.push(run(T.hud.outAt(clockTime(p.at)), { bold: true, color: TONES.fast }));
-    else if (p) notes.push(run(T.hud.onPace(T.percent(Math.round(p.projected))), { dim: true }));
-  } else if (g.kind === "seven_day") {
-    if (g.out) notes.push(run(T.runOut(dayPartOf(g.out.at)), { bold: true, color: g.out.left <= OUT_ALERT ? TONES.alert : TONES.fast }));
-    else if (g.end) notes.push(run(T.hud.onPace(T.percent(g.end.end)), { dim: true }));
-    if (g.left > 0) notes.push(run(T.perDayShort(T.share(dayBudget(g))), { dim: true }));
-    if (g.today !== null && g.today !== undefined) notes.push(run(T.dayTips.today(T.share(g.today)), { dim: true }));
-  }
-  if (now - limits.at > STALE_LIMITS) notes.push(run(T.hud.asOf(clockTime(limits.at)), { dim: true, color: TONES.fast }));
-  const joined = [];
-  notes.forEach((n, i) => {
-    if (i > 0) joined.push(run(" · ", { dim: true }));
-    joined.push(n);
-  });
-  return joined;
-}
-
-// The 7-day lines under the notes: the run-out estimate, and the workdays note.
-function limitExtras(g) {
-  const lines = [];
-  if (g.kind === "seven_day" && g.out) {
-    const tip = [T.runOutTip(T.percent(Math.round(g.out.gained)), duration(g.out.over), dayPartOf(g.out.at), clockTime(g.out.at), dateOf(g.out.resetMs)), recentLine(g.out.recent)].filter(Boolean).join(" ");
-    lines.push(tip);
-  }
-  if (g.kind === "seven_day" && workWeek) lines.push(T.workWeek);
-  return lines;
-}
-
-function limitSection(el, g, cells, now) {
-  const { Text } = el;
-  const head = barRow(el, `lim-${g.kind}`, g.name, limitSegments(g, cells), cells, run(g.value, g.tone === "alert" ? { bold: true, color: TONES.alert } : { bold: true }));
-  const joined = limitNotes(g, now);
-  const rows = [head];
-  if (joined.length > 0) rows.push(textLine(Text, joined));
-  for (const line of limitExtras(g)) rows.push(Text({ dimColor: true, children: line }));
-  return rows;
-}
-
-function cacheSection(el, now) {
-  const { Box, Text } = el;
-  const c = cacheInfo(now);
-  const title = [run(T.hud.cacheLabel, { bold: true })];
-  const rows = [];
-  if (c.kind === "off" || c.kind === "none") {
-    title.push(run(` · ${c.kind === "off" ? T.hud.off : T.hud.noCache}`, { dim: true }));
-    return [textLine(Text, title)];
-  }
-  if (c.kind === "compacted") {
-    title.push(run(` · ${T.compacted}`, { dim: true }));
-    rows.push(textLine(Text, title), Text({ dimColor: true, children: T.tips.compacted }));
-    return rows;
-  }
-  const oneHour = c.ttl === TTL["1h"];
-  if (c.kind === "expired") {
-    title.push(run(" "), run(T.expired, { bold: true, color: TONES.alert }), run(` · ${T.hud.lifetime(oneHour)}`, { dim: true }));
-  } else {
-    const word = c.kind === "moved" ? T.causes.model : T.hud.warm;
-    const color = c.kind === "warm" ? TONES.calm : TONES.fast;
-    const time = c.left < MINUTE ? T.underMinute : duration(c.left);
-    title.push(run(" "), run(word, { bold: true, color }), run(` · ${T.hud.left(time, clockTime(c.expiry))} · ${T.hud.lifetime(oneHour)}`, { dim: true }));
-  }
-  rows.push(textLine(Text, title));
-  const total = mainTotals.read + mainTotals.write + mainTotals.input;
-  const sessionShare = total > 0 ? Math.round((mainTotals.read / total) * 100) : 0;
-  const hits = [run(T.hud.hits(T.percent(c.share), T.percent(sessionShare)), { dim: true })];
-  if (savedUsd >= 0.01) hits.push(run(` · ${T.hud.saved(approx(savedUsd))}`, { dim: true }));
-  rows.push(textLine(Text, hits));
-  if (c.kind === "missed") {
-    rows.push(Text({ color: TONES.fast, children: T.tips.missed(T.percent(c.share), causeText(cache.cause), short(cache.write ?? 0), c.surcharge !== null && c.surcharge >= 0.01 ? approx(c.surcharge) : "") }));
-  } else if (c.kind === "moved") {
-    rows.push(Text({ color: TONES.fast, children: T.tips.moved(modelName(cache.main), modelName(c.moved), short(c.tokens), c.costs && approx(c.costs.rewrite), clockTime(c.expiry)) }));
-  } else if (c.kind === "expired") {
-    rows.push(Text({ color: TONES.alert, children: T.tips.expired(short(c.tokens), c.costs && approx(c.costs.rewrite)) }));
-  } else if (c.kind === "soon") {
-    rows.push(Text({ color: TONES.fast, children: T.tips.soon(clockTime(c.expiry), short(c.tokens), c.costs && { read: approx(c.costs.read), rewrite: approx(c.costs.rewrite) }) }));
-  } else if (c.costs) {
-    rows.push(Text({ dimColor: true, children: T.tips.costs(approx(c.costs.read), approx(c.costs.rewrite)) }));
-  }
-  const nudge = coldNudge(c);
-  if (nudge) rows.push(Text({ color: TONES.fast, children: nudge }));
-  else if ((c.kind === "expired" || c.kind === "moved") && c.tokens >= COMPACT_AT) rows.push(Text({ dimColor: true, children: c.tokens >= LARGE_CONTEXT ? T.tips.newThread : T.tips.compact }));
-  const bust = bustLine();
-  if (bust) rows.push(Text({ dimColor: true, children: bust }));
-  return [Box({ key: "cache", flexDirection: "column", children: rows })];
-}
-
-function sessionSection(el, now) {
-  const { Box, Text } = el;
-  const model = modelName(mainNow || cache?.model || "");
-  const effortWord = mainEffort ? effortName(mainEffort) : "";
-  const head = [run(T.hud.sessionLabel, { bold: true })];
-  const facts = [model, effortWord ? T.hud.effort(effortWord) : "", mainTotals.requests > 0 ? T.hud.requests(mainTotals.requests) : ""].filter(Boolean).join(" · ");
-  if (facts) head.push(run(` · ${facts}`, { dim: true }));
-  const rows = [textLine(Text, head)];
-  if (mainTotals.requests > 0) rows.push(textLine(Text, [run(T.hud.tokens(short(mainTotals.input), short(mainTotals.output), short(mainTotals.read), short(mainTotals.write)), { dim: true })]));
-  for (const line of [effortLine(), outputLine()]) if (line) rows.push(Text({ dimColor: true, wrap: "wrap", children: line }));
-  // One muted line until a subagent has run, then the per-model table (as in the desktop app).
-  if (teamSize() === 0 && batchReceipt(now).length === 0) rows.push(Text({ dimColor: true, children: D.noAgents }));
-  else {
-    const running = agents.length;
-    rows.push(textLine(Text, [run(T.team.title(teamSize(), running), { bold: true })]));
-    for (const line of teamLines(now)) {
-      rows.push(line.startsWith("  ") ? Text({ dimColor: true, wrap: "truncate-end", children: line }) : Text({ wrap: "truncate-end", children: line }));
-    }
-  }
-  if (cost !== null) rows.push(Text({ dimColor: true, wrap: "truncate-end", children: limits.list.length > 0 ? T.costTips.plan : T.costTips.api }));
-  return [Box({ key: "session", flexDirection: "column", children: rows })];
 }
 
 // The card's switches for the band's pills: "Visible bars: ✓ Context · ✓ 5h · ✓ 7d · ✓ Cache · ✓ Cost ·
@@ -2700,46 +2925,128 @@ function pillToggles(el, $, names) {
   return Box({ key: "pills", flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 1, children });
 }
 
-function drawCard(el, $, props, columns, now) {
+// ---------- The expanded card: usage stats ----------
+//
+// The same card on every surface: a header with the Overview and Models tabs, the All, 30d and
+// 7d ranges, Compact and the ▼; six tiles and the 26-week heatmap, or the models table; the
+// book line; the Visible bars switches. Every figure comes from the stats this mod keeps.
+
+// The header: tabs on the left; ranges, Compact (with the cold-cache hint) and the ▼ on the right.
+function cardHeader(el, $, props, now, tab, range) {
   const { Box, Text, Button } = el;
-  const inner = Math.max(20, columns - 4);
-  const cells = Math.max(6, Math.min(48, inner - LABEL_CELLS - VALUE_CELLS - 2));
-  const headRuns = [run(T.hud.title, { bold: true })];
-  const model = modelName(mainNow || cache?.model || "");
-  if (model) headRuns.push(run(` · ${model}`, { dim: true }));
-  if (cost !== null && cost >= 0.005) {
-    headRuns.push(run(` · ${T.cost(cost)}`, { dim: true }));
-    const share = lastPromptText();
-    if (share) headRuns.push(run(` (${share})`, { dim: true }));
+  const tabs = ["overview", "models"].map((t) => Button({ key: `tab-${t}`, label: S.tabs[t], plain: true, dimColor: tab !== t, onPress: () => update($, cardTab, () => t) }));
+  const right = ["all", "30", "7"].map((r) => Button({ key: `range-${r}`, label: S.ranges[r], plain: true, dimColor: range !== r, onPress: () => update($, cardRange, () => r) }));
+  const control = currentReading() ? compactControl(el, $, props) : null;
+  if (control) {
+    right.push(Text({ key: "sepc", dimColor: true, children: "│" }));
+    if (coldNudge(cacheInfo(now))) right.push(Text({ key: "cold", dimColor: true, wrap: "truncate-end", children: S.cold }));
+    right.push(control);
   }
-  const header = Box({
+  right.push(Text({ key: "sept", dimColor: true, children: "│" }), toggleButton(Button, $, true));
+  return Box({
     key: "head",
     flexDirection: "row",
+    alignItems: "center",
     justifyContent: "space-between",
+    columnGap: 2,
     children: [
-      Box({ key: "headt", flexShrink: 1, children: [textLine(Text, headRuns)] }),
-      Box({ key: "headb", flexShrink: 0, marginLeft: 1, children: [toggleButton(Button, $, true)] }),
+      Box({ key: "tabs", flexDirection: "row", alignItems: "center", columnGap: 1, flexShrink: 0, children: tabs }),
+      Box({ key: "ranges", flexDirection: "row", alignItems: "center", columnGap: 1, flexShrink: 1, children: right }),
     ],
   });
-  const rows = [header, ...contextSection(el, $, props, cells, now)];
-  const gauges = shownLimits(now).map((l) => gaugeOf(l, now));
-  if (gauges.length === 0) rows.push(Text({ dimColor: true, wrap: "truncate-end", children: T.hud.noLimits }));
-  for (const g of gauges) rows.push(...limitSection(el, g, cells, now));
-  const cacheRows = cacheSection(el, now);
-  const sessionRows = sessionSection(el, now);
-  if (columns >= SPLIT_AT) {
-    rows.push(
-      Box({
-        key: "split",
-        flexDirection: "row",
-        columnGap: 2,
-        children: [
-          Box({ key: "splitl", flexDirection: "column", width: "50%", children: cacheRows }),
-          Box({ key: "splitr", flexDirection: "column", width: "50%", children: sessionRows }),
-        ],
-      }),
+}
+
+function compactControl(el, $, props) {
+  const { Text, Button } = el;
+  if (props.view?.agentId) return null;
+  if (pressPending || runInFlight) return Text({ key: "compact", dimColor: true, children: T.hud.compacting });
+  if (busyNow()) return Text({ key: "compact", dimColor: true, children: T.hud.compactWaits });
+  return Button({ key: "compact", label: T.hud.compact, onPress: () => compactPress($) });
+}
+
+// The six tiles: [key, label, value].
+function statTiles(v) {
+  const none = "—";
+  return [
+    ["tokens", S.tiles.tokens, v.tokens > 0 ? `${bigShort(v.tokens)} ${moneyBig(v.usd)}` : "0"],
+    ["messages", S.tiles.messages, S.group(v.messages)],
+    ["sessions", S.tiles.sessions, S.group(v.sessions)],
+    ["active", S.tiles.active, S.group(v.active)],
+    ["peak", S.tiles.peak, v.peak >= 0 ? S.hour(v.peak) : none],
+    ["favorite", S.tiles.favorite, v.favorite ? modelName(v.favorite) : none],
+  ];
+}
+
+// The models table: the five that cost most, the rest as one line. [name, input, output, read,
+// write, ≈ cost].
+function modelTable(v) {
+  const rows = v.models.slice(0, 5).map(([id, r]) => [id === "other" ? S.others : modelName(id), r]);
+  if (v.models.length > 5) {
+    const rest = [0, 0, 0, 0, 0, 0];
+    for (const [, r] of v.models.slice(5)) for (let i = 0; i < 6; i++) rest[i] += r[i];
+    rows.push([S.others, rest]);
+  }
+  return rows.map(([name, r]) => [name, bigShort(r[1]), bigShort(r[2]), bigShort(r[3]), bigShort(r[4]), moneyBig(r[5])]);
+}
+
+const TABLE_CELLS = [16, 9, 9, 11, 12, 10];
+
+function tableRow(el, key, cells, head) {
+  const { Box, Text } = el;
+  return Box({
+    key,
+    flexDirection: "row",
+    children: cells.map((c, i) =>
+      Box({ key: `${key}c${i}`, width: TABLE_CELLS[i], flexShrink: i === 0 ? 1 : 0, justifyContent: i === 0 ? "flex-start" : "flex-end", children: [Text({ wrap: "truncate-end", tabular: true, dimColor: head, children: c })] }),
+    ),
+  });
+}
+
+function modelsBody(el, v) {
+  const { Box, Text } = el;
+  const rows = modelTable(v);
+  if (rows.length === 0) return Box({ key: "models", flexDirection: "column", children: [Text({ dimColor: true, wrap: "wrap", children: S.none })] });
+  const t = S.table;
+  const lines = [tableRow(el, "th", [t.model, t.input, t.output, t.read, t.write, t.cost], true), ...rows.map((r, i) => tableRow(el, `tr${i}`, r, false))];
+  lines.push(Text({ key: "spent", dimColor: true, wrap: "truncate-end", children: S.spent(moneyBig(v.usd), moneyBig(v.saved)) }));
+  return Box({ key: "models", flexDirection: "column", overflowX: "scroll", children: lines });
+}
+
+// The terminal's heatmap: seven rows of shaded blocks, a column a week (two cells when wide).
+const HEAT_GLYPHS = ["·", "░", "▒", "▓", "█"];
+function heatRows(el, levels, wide) {
+  const { Text } = el;
+  const rows = [];
+  for (let d = 0; d < 7; d++) {
+    const runs = [];
+    for (const col of levels) {
+      const l = col[d];
+      const glyph = l < 0 ? " " : HEAT_GLYPHS[l];
+      const text = wide ? glyph.repeat(2) : glyph;
+      const style = l <= 0 ? { dim: true, mono: true } : { color: "suggestion", mono: true };
+      const prev = runs[runs.length - 1];
+      if (prev && prev.color === style.color && prev.dim === style.dim) prev.text += text;
+      else runs.push(run(text, style));
+    }
+    rows.push(Text({ key: `heat${d}`, wrap: "truncate-end", children: drawRuns(Text, runs) }));
+  }
+  return rows;
+}
+
+function drawCard(el, $, props, columns, now, tab, range) {
+  const { Box, Text } = el;
+  const v = statsView(range, now);
+  const rows = [cardHeader(el, $, props, now, tab, range)];
+  if (tab === "models") rows.push(modelsBody(el, v));
+  else {
+    const tiles = statTiles(v).map(([key, label, value]) =>
+      Box({ key: `tile-${key}`, flexDirection: "column", width: "33%", flexShrink: 1, children: [Text({ dimColor: true, wrap: "truncate-end", children: label }), Text({ bold: true, wrap: "truncate-end", children: value })] }),
     );
-  } else rows.push(...cacheRows, ...sessionRows);
+    rows.push(Box({ key: "tiles1", flexDirection: "row", children: tiles.slice(0, 3) }), Box({ key: "tiles2", flexDirection: "row", children: tiles.slice(3) }));
+    rows.push(Box({ key: "heat", flexDirection: "column", children: heatRows(el, heatLevels(v.perDay, now), columns >= 60) }));
+    const book = bookLine(v.tokens, now);
+    if (book) rows.push(Text({ key: "book", dimColor: true, wrap: "truncate-end", children: book }));
+  }
   rows.push(pillToggles(el, $, ["context", "fiveHour", "sevenDay", "cache", "cost", "models"]));
   return Box({ flexDirection: "column", borderStyle: "round", borderColor: "subtle", paddingX: 1, children: rows });
 }
@@ -2759,15 +3066,11 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const DESK_TONES = { calm: "#37905d", fast: "#ac761f", alert: "#d95454" };
 // Tracks: the pills' gauges, and the card's bars (softer, wider).
 const PILL_TRACK = "rgba(127,127,127,0.2)";
-const CARD_TRACK = "rgba(128,128,128,0.22)";
 // The gap between use and elapsed time: grey stripes on the track.
 const HATCH = { back: "rgba(127,127,127,0.16)", line: "rgba(127,127,127,0.6)" };
 // The pills' gauges in CSS pixels, one width per tier (full, usual, tighter, bare); twice as long
 // when the weekly limit is alone.
 const GAUGE = { widths: [56, 44, 36, 28], height: 8 };
-// The card's bars take the card's width less its label, value and Compact columns (`reserve`,
-// in cells), at a cautious `cell` pixels a cell, within `min` and `max` CSS pixels.
-const CAPSULE = { min: 96, max: 760, height: 9, reserve: 35, cell: 7 };
 // A light tint and a slightly stronger outline per pill.
 const TINTS = {
   weather: ["rgba(47,104,192,0.10)", "rgba(47,104,192,0.28)"],
@@ -3486,138 +3789,75 @@ function hubPill({ Text, Svg }) {
   return b;
 }
 
-// One bar line of the card: the label, the capsule bar, the value; something on the right.
-function deskBarRow(el, key, label, bar, value, right) {
-  const { Box, Text } = el;
-  return Box({
-    key,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    children: [
-      Box({
-        key: `${key}m`,
-        flexDirection: "row",
-        alignItems: "center",
-        columnGap: 1,
-        flexShrink: 1,
-        children: [
-          Box({ key: `${key}l`, width: LABEL_CELLS, flexShrink: 0, children: [Text({ bold: true, wrap: "truncate-end", children: label })] }),
-          bar,
-          Box({ key: `${key}v`, flexShrink: 0, children: [textLine(Text, [value])] }),
-        ],
-      }),
-      ...(right ? [Box({ key: `${key}r`, flexShrink: 0, marginLeft: 2, children: [right] })] : []),
-    ],
-  });
+// The heatmap's picture: rounded squares on a five-step blue ramp. An image cannot read the
+// theme, so the empty step is a translucent grey and the blues are mid tones that read on light
+// and dark backgrounds alike.
+const HEAT = { cell: 8, gap: 2, round: 2, empty: "rgba(127,127,127,0.2)", ramp: ["rgba(59,130,246,0.32)", "rgba(59,130,246,0.55)", "rgba(59,130,246,0.8)", "rgb(59,130,246)"] };
+const TILE_BACK = "rgba(128,128,128,0.1)";
+
+function heatSvg(levels) {
+  const step = HEAT.cell + HEAT.gap;
+  const width = levels.length * step - HEAT.gap;
+  const height = 7 * step - HEAT.gap;
+  let body = "";
+  levels.forEach((col, w) =>
+    col.forEach((l, d) => {
+      if (l >= 0) body += `<rect x="${w * step}" y="${d * step}" width="${HEAT.cell}" height="${HEAT.cell}" rx="${HEAT.round}" fill="${l === 0 ? HEAT.empty : HEAT.ramp[l - 1]}"/>`;
+    }),
+  );
+  return { source: svgDoc(width, height, body), width, height };
 }
 
-// The muted line under a bar, lined up with the bar's start.
-function deskDetail(el, key, children) {
-  return el.Box({ key, flexDirection: "row", alignItems: "center", columnGap: 1, paddingLeft: LABEL_CELLS + 1, children });
-}
-
-function capsuleOf(el, key, alt, barPx, used, elapsed, tone, mark) {
-  const source = capsuleSvg({ width: barPx, height: CAPSULE.height, used, elapsed, color: DESK_TONES[tone], track: CARD_TRACK, id: key.replace(/[^a-z0-9]/gi, ""), mark });
-  return el.Svg({ key, source, alt, width: barPx, height: CAPSULE.height });
-}
-
-function deskContext(el, $, props, barPx, now) {
+// The expanded card in the desktop app: the header, then six rounded tiles with the heatmap
+// beside them (below them when narrow), or the models table; the book line; the switches. Kept
+// short, so the Visible bars row is never pushed out of view.
+function drawDeskCard(el, $, props, columns, now, tab, range) {
   const { Box, Text, Svg } = el;
-  const cur = currentReading();
-  if (!cur) return null;
-  const f = forecastFor(cur.percent);
-  const tone = f.id === "compact" ? "alert" : f.id === "showers" || f.id === "storm" ? "fast" : "calm";
-  const value = T.percent(cur.percent);
-  const bar = capsuleOf(el, "ctxb", D.barAlt(T.hud.contextLabel, value), barPx, cur.percent, null, tone, false);
-  const head = deskBarRow(el, "ctx", T.hud.contextLabel, bar, run(value, tone === "calm" ? { bold: true } : { bold: true, color: TONES[tone] }), compactControl(el, $, props));
-  const word = T.weather[f.id];
-  const details = [weatherOf(Svg, "ctxi", f.id, word), Text({ key: "ctxw", dimColor: true, children: `${word} · ${T.hud.ofWindow(short(cur.tokens), short(cur.window))}` })];
-  if (readings.length >= 2) {
-    const n = turnDeltas().length;
-    details.push(Text({ key: "ctxs", dimColor: true, children: "·" }), Svg({ key: "ctxk", source: sparkSvg(WEATHER_COLORS[f.id] ?? WEATHER_COLORS.clear), alt: D.turnsAlt(n), width: sparkWidth(n), height: SPARK.height }));
-    const delta = deltaWord();
-    if (delta) details.push(Text({ key: "ctxd", dimColor: true, children: delta }));
-  }
-  const notes = contextNotes(el, now).map((t, i) => deskDetail(el, `ctxnt${i}`, [t]));
-  return Box({ key: "ctxg", flexDirection: "column", children: [head, deskDetail(el, "ctxdt", details), ...notes] });
-}
-
-function deskLimit(el, g, barPx, now) {
-  const { Box, Text } = el;
-  const bar = capsuleOf(el, `b${g.kind}`, D.gaugeAlt(g.name, g.value), barPx, g.used, g.elapsed, g.tone, true);
-  const head = deskBarRow(el, `lim-${g.kind}`, g.name, bar, run(g.value, g.tone === "alert" ? { bold: true, color: TONES.alert } : { bold: true }), null);
-  const rows = [head];
-  const notes = limitNotes(g, now);
-  if (notes.length > 0) rows.push(deskDetail(el, `lim-${g.kind}d`, [textLine(Text, notes)]));
-  limitExtras(g).forEach((line, i) => rows.push(deskDetail(el, `lim-${g.kind}x${i}`, [Text({ dimColor: true, children: line })])));
-  return Box({ key: `limg-${g.kind}`, flexDirection: "column", children: rows });
-}
-
-// Session and subagents: one muted line until a subagent has run, then the per-model table.
-function deskSession(el, now) {
-  const { Box, Text } = el;
-  const model = modelName(mainNow || cache?.model || "");
-  const effortWord = mainEffort ? effortName(mainEffort) : "";
-  const head = [run(T.hud.sessionLabel, { bold: true })];
-  const facts = [model, effortWord ? T.hud.effort(effortWord) : "", mainTotals.requests > 0 ? T.hud.requests(mainTotals.requests) : ""].filter(Boolean).join(" · ");
-  if (facts) head.push(run(` · ${facts}`, { dim: true }));
-  const rows = [textLine(Text, head)];
-  if (mainTotals.requests > 0) rows.push(textLine(Text, [run(T.hud.tokens(short(mainTotals.input), short(mainTotals.output), short(mainTotals.read), short(mainTotals.write)), { dim: true })]));
-  for (const line of [effortLine(), outputLine()]) if (line) rows.push(Text({ dimColor: true, wrap: "wrap", children: line }));
-  if (teamSize() === 0 && batchReceipt(now).length === 0) rows.push(Text({ dimColor: true, children: D.noAgents }));
+  const v = statsView(range, now);
+  const sections = [cardHeader(el, $, props, now, tab, range)];
+  if (tab === "models") sections.push(modelsBody(el, v));
   else {
-    rows.push(textLine(Text, [run(T.team.title(teamSize(), agents.length), { bold: true })]));
-    for (const line of teamLines(now)) rows.push(line.startsWith("  ") ? Text({ dimColor: true, wrap: "truncate-end", children: line }) : Text({ wrap: "truncate-end", children: line }));
-  }
-  if (cost !== null) rows.push(Text({ dimColor: true, wrap: "truncate-end", children: limits.list.length > 0 ? T.costTips.plan : T.costTips.api }));
-  return [Box({ key: "session", flexDirection: "column", children: rows })];
-}
-
-// The expanded card in the desktop app: header, the bars with their notes, then the cache and
-// the session side by side when wide. Padding and gaps keep the last line off the border.
-function drawDeskCard(el, $, props, columns, now) {
-  const { Box, Text, Button } = el;
-  const barPx = Math.max(CAPSULE.min, Math.min(CAPSULE.max, Math.round((columns - CAPSULE.reserve) * CAPSULE.cell)));
-  const headRuns = [run(T.hud.title, { bold: true })];
-  const model = modelName(mainNow || cache?.model || "");
-  if (model) headRuns.push(run(` · ${model}`, { dim: true }));
-  if (cost !== null && cost >= 0.005) headRuns.push(run(` · ${T.cost(cost)}`, { dim: true }));
-  const header = Box({
-    key: "head",
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    children: [
-      Box({ key: "headt", flexShrink: 1, children: [textLine(Text, headRuns)] }),
-      // The ▼ alone: the desktop app draws its own button, so no frame of ours around it.
-      Box({ key: "headb", flexShrink: 0, marginLeft: 2, children: [toggleButton(Button, $, true)] }),
-    ],
-  });
-  const bars = [];
-  const ctx = deskContext(el, $, props, barPx, now);
-  if (ctx) bars.push(ctx);
-  const gauges = shownLimits(now).map((l) => gaugeOf(l, now));
-  if (gauges.length === 0) bars.push(Text({ key: "nolim", dimColor: true, wrap: "truncate-end", children: T.hud.noLimits }));
-  for (const g of gauges) bars.push(deskLimit(el, g, barPx, now));
-  const sections = [header, Box({ key: "bars", flexDirection: "column", gap: "xs", children: bars })];
-  const cacheRows = cacheSection(el, now);
-  const sessionRows = deskSession(el, now);
-  if (columns >= SPLIT_AT) {
+    const tile = ([key, label, value]) =>
+      Box({
+        key: `tile-${key}`,
+        flexDirection: "column",
+        width: "33%",
+        flexShrink: 1,
+        borderStyle: "round",
+        borderColor: "subtle",
+        backgroundColor: TILE_BACK,
+        paddingX: 1,
+        children: [Text({ size: "caption", dimColor: true, wrap: "truncate-end", children: label }), Text({ weight: "semibold", tabular: true, wrap: "truncate-end", children: value })],
+      });
+    const tiles = statTiles(v).map(tile);
+    const grid = Box({
+      key: "tiles",
+      flexDirection: "column",
+      rowGap: "xs",
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 40,
+      children: [Box({ key: "tiles1", flexDirection: "row", columnGap: "xs", children: tiles.slice(0, 3) }), Box({ key: "tiles2", flexDirection: "row", columnGap: "xs", children: tiles.slice(3) })],
+    });
+    const levels = heatLevels(v.perDay, now);
+    const activeDays = levels.flat().filter((l) => l > 0).length;
+    const heat = heatSvg(levels);
     sections.push(
       Box({
-        key: "split",
+        key: "overview",
         flexDirection: "row",
-        columnGap: 3,
-        children: [
-          Box({ key: "splitl", flexDirection: "column", width: "50%", flexShrink: 1, children: cacheRows }),
-          Box({ key: "splitr", flexDirection: "column", width: "50%", flexShrink: 1, children: sessionRows }),
-        ],
+        flexWrap: "wrap",
+        alignItems: "center",
+        columnGap: "md",
+        rowGap: "sm",
+        children: [grid, Box({ key: "heatbox", flexShrink: 0, children: [Svg({ key: "heat", source: heat.source, alt: S.heatAlt(activeDays), width: heat.width, height: heat.height })] })],
       }),
     );
-  } else sections.push(Box({ key: "cachebox", flexDirection: "column", children: cacheRows }), Box({ key: "sessbox", flexDirection: "column", children: sessionRows }));
+    const book = bookLine(v.tokens, now);
+    if (book) sections.push(Text({ key: "book", size: "footnote", dimColor: true, wrap: "truncate-end", children: book }));
+  }
   sections.push(pillToggles(el, $, PILL_NAMES));
-  return Box({ flexDirection: "column", borderStyle: "round", borderColor: "subtle", paddingX: 2, paddingY: 1, gap: 1, children: sections });
+  return Box({ flexDirection: "column", borderStyle: "round", borderColor: "subtle", paddingX: 2, paddingY: "sm", gap: "sm", children: sections });
 }
 
 // ---------- The band ----------
@@ -3669,8 +3909,12 @@ async function renderBand($, e, next) {
   const columns = Number.isFinite(props.bodyColumns) ? props.bodyColumns : Number.isFinite(e.viewport?.columns) ? e.viewport.columns : 80;
   const el = $.ui.resolve(e);
   const expanded = (await read($, isExpanded)) === true;
-  if (surface === "desktop" && typeof el.Svg === "function") return expanded ? drawDeskCard(el, $, props, columns, now) : drawPills(el, $, columns, now);
-  return expanded ? drawCard(el, $, props, columns, now) : drawRow(el, $, columns, now);
+  const desktop = surface === "desktop" && typeof el.Svg === "function";
+  if (!expanded) return desktop ? drawPills(el, $, columns, now) : drawRow(el, $, columns, now);
+  const tab = (await read($, cardTab)) === "models" ? "models" : "overview";
+  const stored = await read($, cardRange);
+  const range = stored === "30" || stored === "7" ? stored : "all";
+  return desktop ? drawDeskCard(el, $, props, columns, now, tab, range) : drawCard(el, $, props, columns, now, tab, range);
 }
 
 // Drawn when the band's own drawing failed (an older build refusing a prop, say): one plain

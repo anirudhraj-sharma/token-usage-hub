@@ -76,8 +76,9 @@ function world(on: any, options: { env?: Record<string, string>; store?: Record<
     return next(e);
   });
   w.clock = mock.clock(on, { now: NOW });
-  // Outermost, before the mocked store: each session's saved turns, as JSON, oldest first.
-  on("store.set", { key: /^turns:/ }, (_$: any, e: any, next: any) => {
+  // Outermost, before the mocked store: each session's saved turns and stats, and the past
+  // stats entry, as JSON, oldest first.
+  on("store.set", { key: /^(turns:|stats)/ }, (_$: any, e: any, next: any) => {
     (w.writes[e.key] ??= []).push(JSON.stringify(e.value));
     return next(e);
   });
@@ -85,7 +86,7 @@ function world(on: any, options: { env?: Record<string, string>; store?: Record<
     w.prefs.push(JSON.stringify(e.value));
     return next(e);
   });
-  on("store.delete", { key: /^turns:/ }, (_$: any, e: any, next: any) => {
+  on("store.delete", { key: /^(turns:|stats)/ }, (_$: any, e: any, next: any) => {
     w.deletes.push(e.key);
     return next(e);
   });
@@ -197,7 +198,9 @@ for (const surface of SURFACES) {
     const ui = await band($, surface);
     await ui.press({ key: "toggle" });
     const all = await texts(ui);
-    for (const word of ["Token Usage Hub", "Context", "5-hour", "7-day", "Prompt cache", "Session", "resets", "read from cache"]) expect(all).toContain(word);
+    for (const word of ["Total tokens", "Messages", "Sessions", "Active days", "Peak hour", "Favorite model", "Visible bars:"]) expect(all).toContain(word);
+    const labels = ((await ui.findAll({ type: "Button" })) as any[]).map((b) => b.props.label);
+    for (const word of ["Overview", "Models", "All", "30d", "7d", "Compact"]) expect(labels).toContain(word);
     expect((await ui.find({ type: "Button", key: "toggle" }))?.props.label).toBe("▼");
     // Words take theme colours on every surface; boxes too, but for the desktop app's pill
     // frames, which take translucent tints that read on any background.
@@ -428,21 +431,25 @@ test("desktop band, 72 and 60 columns: the same two lines in fewer words, full d
   await ui.unmount();
 });
 
-test("desktop card: the bars follow the width, the bottom splits only when wide", async ($, on) => {
+test("desktop card: the 26-week heatmap keeps its size at every width, beside the tiles or below them", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
   await hud($, "expand");
-  const widths: number[] = [];
   for (const columns of [60, 90, 130]) {
     const ui = await band($, "desktop", { bodyColumns: columns });
-    widths.push(((await pictures(ui)) as any[]).find((s) => s.props.alt === "5-hour: 32% used")?.props.width);
-    expect(!!(await ui.find({ type: "Box", key: "split" }))).toBe(columns >= 100);
-    expect(!!(await ui.find({ type: "Box", key: "cachebox" }))).toBe(columns < 100);
-    expect(await ui.find({ type: "Button", key: "toggle" })).toBeDefined();
+    const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
+    expect(heat?.props.width).toBe(258);
+    expect(heat?.props.height).toBe(68);
+    expect(heat.props.source).toContain('rx="2"');
+    // One active day today, in the strongest blue; the empty days in translucent grey.
+    expect(heat.props.alt).toBe("Activity over the last 26 weeks: 1 active days");
+    expect(heat.props.source).toContain('fill="rgb(59,130,246)"');
+    expect(heat.props.source).toContain('fill="rgba(127,127,127,0.2)"');
+    // The tiles and the heatmap share a row that wraps: the heatmap goes below when narrow.
+    expect((await ui.find({ type: "Box", key: "overview" }))?.props).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
+    expect(await ui.find({ type: "Box", key: "pills" })).toBeDefined();
     await ui.unmount();
   }
-  expect(widths[0]).toBeLessThan(widths[1]);
-  expect(widths[1]).toBeLessThan(widths[2]);
 });
 
 test("desktop band: a clock time instead of a countdown while nothing ticks", async ($, on) => {
@@ -503,57 +510,60 @@ test("desktop band: the 7-day pace projection, and the day budget when the week 
   await ui.unmount();
 });
 
-test("desktop card: capsule bars, padded and spaced, Compact on the Context row", async ($, on) => {
+test("desktop card: a compact header, six tiles, the book line and the switches; Compact in the header", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
   await hud($, "expand");
   const ui = await band($, "desktop");
   expect((await ui.find({ type: "Button", key: "toggle" }))?.props.label).toBe("▼");
-  const card = ((await ui.findAll({ type: "Box" })) as any[]).find((b) => b.props.borderStyle === "round" && b.props.paddingY === 1);
-  expect(card?.props).toMatchObject({ paddingX: 2, paddingY: 1, gap: 1, borderColor: "subtle" });
-  const svgs = await pictures(ui);
-  const bar = (alt: string) => svgs.find((s) => s.props.alt === alt);
-  expect(bar("Context: 11%")).toBeDefined();
-  for (const alt of ["5-hour: 32% used", "7-day: 59% used"]) {
-    const b = bar(alt);
-    expect(b).toBeDefined();
-    expect(b.props.height).toBe(9);
-    expect(b.props.source).toContain('rx="4.5" ry="4.5"');
-    expect(b.props.source).toContain("rgba(128,128,128,0.22)");
-    expect(b.props.source).toContain('patternTransform="rotate(45)"');
-    // The thin mark where the elapsed time stands.
-    expect(b.props.source).toContain('width="1.5"');
-  }
-  // No sharp box bars in the desktop card.
-  expect(((await ui.findAll({ type: "Box" })) as any[]).some((b) => b.props.backgroundColor === "inactive")).toBe(false);
-  // The Compact button sits at the right end of the Context row.
-  const right = await ui.find({ type: "Box", key: "ctxr" });
-  expect(right).toBeDefined();
-  expect(JSON.stringify(right)).toContain('"compact"');
-  const all = await texts(ui);
-  for (const word of ["Token Usage Hub", "Opus 5.5", "≈ $4.50", "Prompt cache", "Session", "resets"]) expect(all).toContain(word);
-  // No subagent yet: one muted line, not the table.
-  const none = await ui.find({ type: "Text", text: "No subagents yet" });
-  expect(none?.props.dimColor).toBe(true);
-  expect(all).not.toContain("Agents in this thread");
-  expect(all).not.toContain("No subagent in this thread yet.");
+  const card = ((await ui.findAll({ type: "Box" })) as any[]).find((b) => b.props.borderStyle === "round" && b.props.paddingX === 2);
+  expect(card?.props).toMatchObject({ paddingX: 2, paddingY: "sm", gap: "sm", borderColor: "subtle" });
+  // Tabs left, ranges and Compact right; the active ones not dimmed.
+  expect((await ui.find({ type: "Button", key: "tab-overview" }))?.props.dimColor).toBe(false);
+  expect((await ui.find({ type: "Button", key: "tab-models" }))?.props.dimColor).toBe(true);
+  expect((await ui.find({ type: "Button", key: "range-all" }))?.props.dimColor).toBe(false);
+  expect(JSON.stringify(await ui.find({ type: "Box", key: "ranges" }))).toContain('"compact"');
+  // Two prompts, two replies; one session, one day; two requests of 100.5k tokens on Opus.
+  const tile = async (key: string) => JSON.stringify(await ui.find({ type: "Box", key: `tile-${key}` }));
+  expect(await tile("tokens")).toContain("201k ≈ $");
+  expect(await tile("messages")).toContain('"4"');
+  expect(await tile("sessions")).toContain('"1"');
+  expect(await tile("active")).toContain('"1"');
+  expect(await tile("favorite")).toContain("Opus 5.5");
+  const hour = new Date(NOW).getHours();
+  expect(await tile("peak")).toContain(`${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "AM" : "PM"}`);
+  for (const key of ["tile-tokens", "tile-peak"]) expect((await ui.find({ type: "Box", key }))?.props).toMatchObject({ borderStyle: "round", backgroundColor: "rgba(128,128,128,0.1)" });
+  expect(await texts(ui)).toMatch(/You've used ~\d+× more tokens than|So far, about \d+% of the tokens in/);
+  // The switches stay last, under the stats.
+  const last = ((await ui.findAll({ type: "Box" })) as any[]).filter((b) => ["head", "overview", "pills", "models"].includes(b.key ?? b.props?.key));
+  expect(last.map((b) => b.key ?? b.props?.key)).toEqual(["head", "overview", "pills"]);
   await ui.press({ key: "compact" });
   await w.clock.advance(1);
   expect(w.ran).toEqual(["compact"]);
   await ui.unmount();
 });
 
-test("desktop card: the per-model table once a subagent has run", async ($, on) => {
+test("desktop card: the Models tab lists each model's tokens and cost, subagents included; the ranges switch", async ($, on) => {
   const w = world(on);
   w.agents = [{ id: "a1", status: "running", description: "scan the repo", type: "general-purpose" }];
   await busyDay($, w);
   await step($, { agentId: "a1", model: "claude-haiku-5-5", effort: "medium" });
   await hud($, "expand");
-  const ui = await band($, "desktop");
+  let ui = await band($, "desktop");
+  await ui.press({ key: "tab-models" });
+  await ui.unmount();
+  ui = await band($, "desktop");
   const all = await texts(ui);
-  expect(all).toContain("Agents in this thread");
-  expect(all).toMatch(/Haiku 5\.5/);
-  expect(all).not.toContain("No subagents yet");
+  for (const word of ["Model", "Input", "Output", "Cache read", "Cache write", "≈ Cost", "Opus 5.5", "Haiku 5.5"]) expect(all).toContain(word);
+  expect(all).toMatch(/Total spent ≈ \$\d+\.\d\d · saved ≈ \$\d+\.\d\d by the prompt cache/);
+  expect(await ui.find({ type: "Box", key: "tiles" })).toBeUndefined();
+  await ui.press({ key: "range-7" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  expect((await ui.find({ type: "Button", key: "range-7" }))?.props.dimColor).toBe(false);
+  expect((await ui.find({ type: "Button", key: "range-all" }))?.props.dimColor).toBe(true);
+  // No agent's task description in the card.
+  expect(await texts(ui)).not.toContain("scan the repo");
   await ui.unmount();
 });
 
@@ -1038,8 +1048,8 @@ test("the switches reach the terminal row too; its card offers the six it has", 
   for (const key of ["pill-cache", "pill-cost", "pill-models"]) expect((await ui.find({ type: "Button", key }))?.props.label).toMatch(/^○ /);
   expect(await ui.find({ type: "Button", key: "pill-saved" })).toBeUndefined();
   for (const key of ["pill-context", "pill-fiveHour", "pill-sevenDay"]) expect((await ui.find({ type: "Button", key }))?.props.label).toMatch(/^✓ /);
-  // The card itself keeps every section, subagents included.
-  expect(await texts(ui)).toContain("Agents in this thread");
+  // The card itself shows the stats.
+  expect(await texts(ui)).toContain("Total tokens");
   await ui.unmount();
 });
 
@@ -1057,13 +1067,11 @@ test("the terminal keeps its text row and box bars: no pictures there", async ($
   await hud($, "expand");
   ui = await band($, "terminal");
   expect((await ui.findAll({ type: "Svg" })).length).toBe(0);
-  expect(((await ui.findAll({ type: "Box" })) as any[]).some((b) => b.props.backgroundColor === "inactive")).toBe(true);
-  // No subagent yet: one muted line here too, not the table.
-  const none = await ui.find({ type: "Text", text: "No subagents yet" });
-  expect(none?.props.dimColor).toBe(true);
+  // The heatmap in shaded blocks: seven rows, a week a column (two cells each at 120 columns).
   const all = await texts(ui);
-  expect(all).not.toContain("Agents in this thread");
-  expect(all).not.toContain("No subagent in this thread yet.");
+  expect(all).toMatch(/██/);
+  expect(all).toMatch(/·{50}/);
+  expect(all).not.toMatch(/·{53}/);
   await ui.unmount();
 });
 
@@ -1216,11 +1224,11 @@ test("/hud hides and shows the band; its answer is for the person alone", async 
   await ui.unmount();
   await hud($, "expand");
   ui = await band($, "terminal");
-  expect(await texts(ui)).toContain("Prompt cache");
+  expect(await texts(ui)).toContain("Total tokens");
   await ui.unmount();
   await hud($, "collapse");
   ui = await band($, "terminal");
-  expect(await texts(ui)).not.toContain("Prompt cache");
+  expect(await texts(ui)).not.toContain("Total tokens");
   await ui.unmount();
   expect((await hud($, "nonsense")).text).toMatch(/Usage: \/hud/);
 });
@@ -1309,7 +1317,7 @@ test("English by default, whatever the locale", async ($, on) => {
   await measure($);
   await hud($, "expand");
   const ui = await band($, "terminal");
-  expect(await texts(ui)).toContain("Prompt cache");
+  expect(await texts(ui)).toContain("Total tokens");
   await ui.unmount();
 });
 
@@ -1319,7 +1327,7 @@ test("English when the locale is unset, even on auto", { options: { language: "a
   await measure($);
   await hud($, "expand");
   const ui = await band($, "terminal");
-  expect(await texts(ui)).toContain("Prompt cache");
+  expect(await texts(ui)).toContain("Total tokens");
   await ui.unmount();
 });
 
@@ -1329,7 +1337,7 @@ test("auto follows a French locale", { options: { language: "auto" } }, async ($
   await measure($);
   await hud($, "expand");
   const ui = await band($, "terminal");
-  expect(await texts(ui)).toContain("Cache de prompt");
+  expect(await texts(ui)).toContain("Tokens au total");
   await ui.unmount();
 });
 
@@ -1348,16 +1356,18 @@ test("the subagent summary shows by default", async ($, on) => {
   await ui.unmount();
   await hud($, "expand");
   ui = await band($, "terminal");
-  expect(await texts(ui)).toContain("Agents in this thread");
+  await ui.press({ key: "tab-models" });
+  await ui.unmount();
+  ui = await band($, "terminal");
+  expect(await texts(ui)).toMatch(/Haiku 5\.5/);
   await ui.unmount();
 });
 
 test("weekly pace on workdays adds its note to the 7-day section", { options: { weeklyPaceWorkdays: true } }, async ($, on) => {
   world(on);
-  await start($);
+  await start($, "desktop");
   await measure($);
-  await hud($, "expand");
-  const ui = await band($, "terminal");
+  const ui = await band($, "desktop");
   expect(await texts(ui)).toContain("Weekly pace counted on workdays only");
   await ui.unmount();
 });
@@ -1373,8 +1383,7 @@ test("a fresh session shows the stored limits at once, stamped with their time",
   let ui = await band($, "terminal");
   expect(await texts(ui)).toMatch(/32%/);
   await ui.unmount();
-  await hud($, "expand");
-  ui = await band($, "terminal");
+  ui = await band($, "desktop");
   expect(await texts(ui)).toMatch(/as of/);
   await ui.unmount();
 });
@@ -1387,11 +1396,10 @@ test("a session whose replies name no plan limits does not borrow another sessio
   await start($);
   await step($);
   await complete($);
-  await hud($, "expand");
   const ui = await band($, "terminal");
   const all = await texts(ui);
-  expect(all).toContain("No plan limits reported");
-  expect(all).not.toContain("5-hour");
+  expect(all).toMatch(/107k/);
+  expect(all).not.toMatch(/5h|32%/);
   await ui.unmount();
 });
 
@@ -1405,11 +1413,11 @@ test("a /model switch while the cache is warm shows the rewrite warning", async 
   await step($);
   await complete($);
   w.model = "claude-sonnet-5-5";
-  await hud($, "expand");
-  const ui = await band($, "terminal");
-  const all = await texts(ui);
-  expect(all).toMatch(/Model changed \(Opus 5\.5 → Sonnet 5\.5\)/);
-  expect(all).toMatch(/model changed/);
+  let ui = await band($, "terminal");
+  expect(await texts(ui)).toMatch(/model changed/);
+  await ui.unmount();
+  ui = await band($, "desktop");
+  expect(await texts(ui)).toMatch(/Model changed \(Opus 5\.5 → Sonnet 5\.5\)/);
   await ui.unmount();
 });
 
@@ -1536,12 +1544,15 @@ test("a damaged saved session is read safely", async ($, on) => {
   const ui = await band($, "terminal");
   // The card drew (the fallback line has no toggle).
   expect(await ui.find({ type: "Button", key: "toggle" })).toBeDefined();
-  const all = await texts(ui);
+  await ui.unmount();
+  await hud($, "collapse");
+  const pills = await band($, "desktop");
+  const all = await texts(pills);
   expect(all).toContain("Agents in this thread");
   expect(all).toMatch(/Haiku 5\.5/);
   expect(all).not.toContain("function");
   expect(all).not.toContain("NaN");
-  await ui.unmount();
+  await pills.unmount();
 });
 
 test("a saved session of another version is not read", async ($, on) => {
@@ -1685,7 +1696,7 @@ test("mid-turn, the context shows the latest request's tokens, never ☀ 0; turn
   await ui.unmount();
 });
 
-test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card and the expanded card; the cold-compact nudge", async ($, on) => {
+test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card; the cold-compact nudge and its quiet hint by Compact", async ($, on) => {
   const w = world(on, { usage: { startedAt: NOW, context: { tokens: 150_000, window: 1_000_000, percent: 15 }, rateLimits: LIMITS, cost: { usd: 4.32 } } });
   await start($, "desktop");
   await measure($, { context: { tokens: 150_000, window: 1_000_000, percent: 15 } });
@@ -1700,21 +1711,27 @@ test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card a
   let all = await texts(ui);
   expect(all).toMatch(/Cache busts: 1 · ≈ \$\d+\.\d\d rewritten · last: lapsed/);
   await ui.unmount();
-  // Idle again past the lifetime: cold, above 120k: the nudge, beside Compact and in the cache card.
+  // Idle again past the lifetime: cold, above 120k: the nudge in the cache card, and a quiet
+  // hint beside Compact in the expanded card's header.
   await w.clock.advance(2 * HOUR);
+  ui = await band($, "desktop", { bodyColumns: 130 });
+  all = await texts(ui);
+  expect(all).toMatch(/Cache is cold — best moment to Compact before your next turn \(avoids ≈ \$\d+\.\d\d rewrite\)\./);
+  expect(all).toMatch(/Cache busts: 1/);
+  await ui.unmount();
   await hud($, "expand");
   for (const surface of SURFACES) {
     ui = await band($, surface);
-    all = await texts(ui);
-    expect(all).toMatch(/Cache is cold — best moment to Compact before your next turn \(avoids ≈ \$\d+\.\d\d rewrite\)\./);
-    expect(all).toMatch(/Cache busts: 1/);
+    const hint = ((await ui.findAll({ type: "Text" })) as any[]).find((t) => t.text === "Cold cache: compact first");
+    expect(hint?.text).toBe("Cold cache: compact first");
+    expect(hint?.props.dimColor).toBe(true);
     // Read-only: a hint, not a press.
     expect(w.ran).toEqual([]);
     await ui.unmount();
   }
 });
 
-test("heavy turn: 15 requests in one turn warn in amber, in the Context and Cost cards and the card; a normal turn clears it", async ($, on) => {
+test("heavy turn: 15 requests in one turn warn in the Context and Cost cards; a normal turn clears it", async ($, on) => {
   const w = world(on);
   await start($, "desktop");
   await measure($);
@@ -1725,15 +1742,9 @@ test("heavy turn: 15 requests in one turn warn in amber, in the Context and Cost
   await ui.unmount();
   w.usage = { ...w.usage, cost: { usd: 9.5 } };
   await complete($);
-  await hud($, "expand");
-  for (const surface of SURFACES) {
-    ui = await band($, surface);
-    const all = await texts(ui);
-    expect(all).toMatch(/⚠ Heavy turn: 15 steps · .*≈ \$5\.18/);
-    const warn = ((await ui.findAll({ type: "Text" })) as any[]).find((t) => /^⚠ Heavy turn/.test(t.text) && t.props.color);
-    expect(warn?.props.color).toBe("warning");
-    await ui.unmount();
-  }
+  ui = await band($, "desktop", { bodyColumns: 130 });
+  expect(await texts(ui)).toMatch(/⚠ Heavy turn: 15 steps · .*≈ \$5\.18/);
+  await ui.unmount();
   // A normal turn: one request, small cost.
   w.usage = { ...w.usage, cost: { usd: 9.6 } };
   await step($);
@@ -1745,18 +1756,17 @@ test("heavy turn: 15 requests in one turn warn in amber, in the Context and Cost
 
 test("heavy turn: +40k of context in one turn is enough", async ($, on) => {
   const w = world(on);
-  await start($);
+  await start($, "desktop");
   await measure($);
   await step($);
   w.usage = { ...w.usage, context: { tokens: 160_000, window: 1_000_000, percent: 16 } };
   await complete($);
-  const ui = await band($, "terminal");
-  await ui.press({ key: "toggle" });
+  const ui = await band($, "desktop", { bodyColumns: 130 });
   expect(await texts(ui)).toMatch(/⚠ Heavy turn: 1 step · \+53k/);
   await ui.unmount();
 });
 
-test("spend by effort and the output and thinking share, in the Cost and Models cards and the card's Session", async ($, on) => {
+test("spend by effort and the output and thinking share, in the Cost and Models cards", async ($, on) => {
   const w = world(on);
   await start($, "desktop");
   await measure($);
@@ -1769,12 +1779,6 @@ test("spend by effort and the output and thinking share, in the Cost and Models 
   expect(all).toMatch(/By effort: xhigh ≈ \$\d+\.\d\d \((6[67])%\) · med ≈ \$\d+\.\d\d \((3[34])%\)/);
   expect(all).toMatch(/Output & thinking: \d+% of cost \(< 1% of tokens\)/);
   await ui.unmount();
-  await hud($, "expand");
-  for (const surface of SURFACES) {
-    const card = await band($, surface);
-    expect(await texts(card)).toMatch(/By effort: xhigh/);
-    await card.unmount();
-  }
 });
 
 test("none of the insights is stored: the session entry keeps its v1.0.0 fields", async ($, on) => {
@@ -1912,4 +1916,329 @@ test("the card's last switch on is refused with a toast; another session's store
   expect(w.toasts).toContain("At least one pill stays on: switch another one on first.");
   expect((await ui.find({ type: "Button", key: "pill-models" }))?.props.label).toBe("✓ Models");
   await ui.unmount();
+});
+
+// ---------- Usage stats (v1.2.0) ----------
+
+// The local calendar day, as the mod keys it.
+const dk = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const hours = (h: number, n: number) => Array.from({ length: 24 }, (_, i) => (i === h ? n : 0));
+const tileOf = async (ui: any, key: string) => JSON.stringify(await ui.find({ type: "Box", key: `tile-${key}` }));
+
+test("usage stats: the session's entry keeps numbers and model ids only, under stats:<session id>", async ($, on) => {
+  const w = world(on);
+  w.agents = [{ id: "a1", status: "running", description: "scan the secret-project repo", type: "general-purpose" }];
+  await busyDay($, w);
+  await step($, { agentId: "a1", model: "claude-haiku-5-5", effort: "medium" });
+  await complete($);
+  const entry = JSON.parse(w.writes["stats:session-1"].at(-1) as string);
+  expect(Object.keys(entry)).toEqual(["v", "at", "start", "days"]);
+  expect(entry.start).toBe(dk(NOW));
+  const day = entry.days[dk(NOW)];
+  expect(Object.keys(day)).toEqual(["m", "h", "u", "v"]);
+  // Two prompts and two replies on the main thread; a subagent's request adds tokens only.
+  expect(day.m).toBe(4);
+  expect(day.h).toEqual(hours(new Date(NOW).getHours(), 4));
+  expect(Object.keys(day.u).sort()).toEqual(["claude-haiku-5-5", "claude-opus-5-5"]);
+  expect(day.u["claude-opus-5-5"].slice(0, 5)).toEqual([2, 600, 1000, 196_000, 3_400]);
+  expect(day.u["claude-haiku-5-5"].slice(0, 5)).toEqual([1, 300, 500, 98_000, 1_700]);
+  expect(day.v).toBeGreaterThan(0);
+  // Only numbers, day keys and model ids: no prompt, answer or task text.
+  const text = JSON.stringify(entry);
+  expect(text).not.toMatch(/hello|secret|scan|repo/);
+  const strings: string[] = [];
+  (function walk(v: any) {
+    if (typeof v === "string") strings.push(v);
+    else if (v && typeof v === "object") for (const k of Object.keys(v)) (strings.push(k), walk(v[k]));
+  })(entry);
+  for (const t of strings) expect(/^(v|at|start|days|m|h|u|\d+|\d{4}-\d\d-\d\d|claude-[a-z0-9-]+)$/.test(t)).toBe(true);
+});
+
+test("usage stats: other sessions' days add in, each session counted once; the ranges cut by day", async ($, on) => {
+  const other = {
+    v: 1,
+    at: NOW - HOUR,
+    start: dk(NOW - 10 * DAY),
+    days: {
+      [dk(NOW - 10 * DAY)]: { m: 10, h: hours(15, 10), u: { "claude-sonnet-5-5": [5, 1_000, 2_000, 30_000, 4_000, 1.25] }, v: 0.5 },
+      [dk(NOW - DAY)]: { m: 6, h: hours(15, 6), u: { "claude-sonnet-5-5": [3, 500, 500, 10_000, 1_000, 0.5] }, v: 0.1 },
+    },
+  };
+  const w = world(on, { store: { "stats:other": other } });
+  await start($, "desktop");
+  await measure($);
+  await step($);
+  await complete($);
+  await hud($, "expand");
+  let ui = await band($, "desktop");
+  expect(await tileOf(ui, "messages")).toContain('"18"');
+  expect(await tileOf(ui, "sessions")).toContain('"2"');
+  expect(await tileOf(ui, "active")).toContain('"3"');
+  // The model with the most requests, and the hour with the most messages.
+  expect(await tileOf(ui, "favorite")).toContain("Sonnet 5.5");
+  expect(await tileOf(ui, "peak")).toContain("3 PM");
+  await ui.press({ key: "range-7" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  // Ten days ago is outside the last 7: its messages and its session's start go.
+  expect(await tileOf(ui, "messages")).toContain('"8"');
+  expect(await tileOf(ui, "sessions")).toContain('"1"');
+  expect(await tileOf(ui, "active")).toContain('"2"');
+  await ui.press({ key: "range-30" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  expect(await tileOf(ui, "messages")).toContain('"18"');
+  expect(w.writes["stats:other"]).toBeUndefined();
+  await ui.unmount();
+});
+
+test("usage stats: a session idle two days folds into stats-past once; its key goes; nothing counts twice", async ($, on) => {
+  const old = { v: 1, at: NOW - 3 * DAY, start: dk(NOW - 3 * DAY), days: { [dk(NOW - 3 * DAY)]: { m: 7, h: hours(9, 7), u: { "claude-opus-5-5": [4, 10, 20, 300, 40, 0.2] }, v: 0 } } };
+  const w = world(on, { store: { "stats:old": old } });
+  await start($, "desktop");
+  await measure($);
+  expect(w.deletes).toContain("stats:old");
+  const past = JSON.parse(w.writes["stats-past"].at(-1) as string);
+  expect(Object.keys(past)).toEqual(["v", "ids", "starts", "days"]);
+  expect(past.ids).toEqual([["stats:old", NOW - 3 * DAY]]);
+  expect(past.starts).toEqual({ [dk(NOW - 3 * DAY)]: 1 });
+  // Loaded again (a press of ▲, /hud expand): the past counts once.
+  for (let i = 0; i < 3; i++) await hud($, "expand");
+  const ui = await band($, "desktop");
+  expect(await tileOf(ui, "messages")).toContain('"7"');
+  expect(await tileOf(ui, "sessions")).toContain('"1"');
+  expect(w.writes["stats-past"].length).toBe(1);
+  await ui.unmount();
+});
+
+test("usage stats: a fold another session's write overwrote keeps its key and still counts", async ($, on) => {
+  // Every write of the past entry is lost, as when another session writes it at the same moment.
+  on("store.set", { key: /^stats-past$/ }, () => ({ value: undefined }));
+  const old = { v: 1, at: NOW - 3 * DAY, start: dk(NOW - 3 * DAY), days: { [dk(NOW - 3 * DAY)]: { m: 7, h: hours(9, 7), u: {}, v: 0 } } };
+  const w = world(on, { store: { "stats:old": old } });
+  await start($, "desktop");
+  await measure($);
+  expect(w.deletes).not.toContain("stats:old");
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  expect(await tileOf(ui, "messages")).toContain('"7"');
+  expect(await tileOf(ui, "sessions")).toContain('"1"');
+  await ui.unmount();
+});
+
+test("usage stats: damaged entries are read safely; another version's entry is dropped", async ($, on) => {
+  const today = dk(NOW);
+  const days = JSON.parse(
+    `{"__proto__": {"m": 5}, "not-a-day": {"m": 9}, "${today}": {"m": "7", "h": [1, "x", -3], "u": {"__proto__": [1, 2], "constructor": [1, 1, 1, 1, 1, 1], "claude-sonnet-5-5": [1, 2, 3, 4, 5, 0.25, "x"], "Bad Model!": [9]}, "v": -1}}`,
+  );
+  const w = world(on, {
+    store: {
+      "stats:bad": { v: 1, at: NOW - HOUR, start: today, days },
+      "stats:future": { v: 99, at: NOW, start: today, days: { [today]: { m: 1000 } } },
+      "stats:junk": "junk",
+      "stats-past": [1, 2, 3],
+    },
+  });
+  await start($, "desktop");
+  await measure($);
+  expect(w.deletes).toContain("stats:future");
+  expect(w.deletes).toContain("stats:junk");
+  await hud($, "expand");
+  let ui = await band($, "desktop");
+  const all = await texts(ui);
+  expect(all).not.toMatch(/NaN|undefined|function|1,000/);
+  // The damaged day: no messages ("7" is not a number), one hour, the valid model only.
+  expect(await tileOf(ui, "messages")).toContain('"0"');
+  expect(await tileOf(ui, "sessions")).toContain('"1"');
+  await ui.press({ key: "tab-models" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  const models = await texts(ui);
+  expect(models).toContain("Sonnet 5.5");
+  expect(models).not.toMatch(/Bad Model|constructor|__proto__/);
+  await ui.unmount();
+});
+
+test("usage stats: days older than 27 weeks go; a reload keeps this session's days, counted once", async ($, on) => {
+  const own = { v: 1, at: NOW - MIN, start: dk(NOW - 200 * DAY), days: { [dk(NOW - 200 * DAY)]: { m: 50, h: hours(1, 50), u: {}, v: 0 }, [dk(NOW)]: { m: 2, h: hours(new Date(NOW).getHours(), 2), u: { "claude-opus-5-5": [1, 300, 500, 98_000, 1_700, 0.1] }, v: 0 } } };
+  const w = world(on, { store: { "stats:session-1": own } });
+  await start($, "desktop");
+  await measure($);
+  await step($);
+  await complete($);
+  // A reload: the module's own variables start over; the store gives the session its days back.
+  await start($, "desktop");
+  await measure($);
+  await step($);
+  await complete($);
+  const entry = JSON.parse(w.writes["stats:session-1"].at(-1) as string);
+  expect(Object.keys(entry.days)).toEqual([dk(NOW)]);
+  expect(entry.days[dk(NOW)].m).toBe(6);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  expect(await tileOf(ui, "sessions")).toContain('"1"');
+  expect(await tileOf(ui, "messages")).toContain('"6"');
+  await ui.unmount();
+});
+
+test("usage stats: the heatmap's busiest day is the strongest blue; the others scale to it", async ($, on) => {
+  const busy = { v: 1, at: NOW - HOUR, start: dk(NOW - 3 * DAY), days: { [dk(NOW - 3 * DAY)]: { m: 1, h: hours(9, 1), u: { "claude-opus-5-5": [1, 400_000, 2_000, 0, 0, 2] }, v: 0 } } };
+  const w = world(on, { store: { "stats:busy": busy } });
+  await busyDay($, w);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
+  // 402k tokens three days ago (level 4); today's 201k, about half of it (level 2).
+  expect(heat.props.source.match(/fill="rgb\(59,130,246\)"/g)?.length).toBe(1);
+  expect(heat.props.source.match(/fill="rgba\(59,130,246,0\.55\)"/g)?.length).toBe(1);
+  expect(heat.props.alt).toBe("Activity over the last 26 weeks: 2 active days");
+  // The days after today are not drawn: 26 weeks of 7, less the rest of this week.
+  expect(heat.props.source.match(/<rect /g)?.length).toBe(26 * 7 - (6 - new Date(NOW).getDay()));
+  await ui.unmount();
+});
+
+test("usage stats: the book line counts a classic many times over once there are enough tokens", async ($, on) => {
+  const big = { v: 1, at: NOW - HOUR, start: dk(NOW - DAY), days: { [dk(NOW - DAY)]: { m: 1, h: hours(9, 1), u: { "claude-opus-5-5": [1, 50_000_000, 0, 0, 0, 250] }, v: 0 } } };
+  const w = world(on, { store: { "stats:big": big } });
+  await busyDay($, w);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  const books = ["A Christmas Carol", "Animal Farm", "The Great Gatsby", "The Hobbit", "Moby-Dick", "War and Peace"];
+  const book = books[Math.floor(NOW / DAY) % books.length];
+  expect(await texts(ui)).toMatch(new RegExp(`You've used ~[\\d,]+× more tokens than ${book}\\.`));
+  expect(await tileOf(ui, "tokens")).toContain("50.2M ≈ $250");
+  await ui.unmount();
+});
+
+test("usage stats on the terminal, in French: the tabs, tiles, blocks and table", { options: { language: "fr" } }, async ($, on) => {
+  const w = world(on);
+  w.usage = { ...w.usage, promptCache: WARM };
+  await start($, "terminal");
+  await measure($, { promptCache: WARM });
+  await step($);
+  await complete($);
+  await hud($, "expand");
+  let ui = await band($, "terminal");
+  const labels = ((await ui.findAll({ type: "Button" })) as any[]).map((b) => b.props.label);
+  for (const word of ["Aperçu", "Modèles", "Tout", "30 j", "7 j"]) expect(labels).toContain(word);
+  const all = await texts(ui);
+  for (const word of ["Tokens au total", "Messages", "Jours actifs", "Heure de pointe", "Modèle favori", "Pastilles visibles :"]) expect(all).toContain(word);
+  expect(all).toMatch(/█/);
+  await ui.press({ key: "tab-models" });
+  await ui.unmount();
+  ui = await band($, "terminal");
+  const table = await texts(ui);
+  for (const word of ["Modèle", "Entrée", "Sortie", "Lu cache", "Écrit cache", "Opus 5.5"]) expect(table).toContain(word);
+  expect((await ui.findAll({ type: "Svg" })).length).toBe(0);
+  await ui.unmount();
+});
+
+test("usage stats: a live session folded by another window, then used again, counts its old days once", async ($, on) => {
+  // Another window's fold, as this one's store reads see it: the key gone, the past entry holding it.
+  let past: any = null;
+  let hidden = false;
+  on("store.get", { key: /^stats:session-1$/ }, (_$: any, e: any, next: any) => (hidden ? { value: undefined } : next(e)));
+  on("store.get", { key: /^stats-past$/ }, (_$: any, e: any, next: any) => (past ? { value: past } : next(e)));
+  on("store.set", { key: /^stats:session-1$/ }, (_$: any, e: any, next: any) => {
+    hidden = false;
+    return next(e);
+  });
+  const w = world(on);
+  await start($, "desktop");
+  await measure($);
+  await step($);
+  await complete($);
+  const written = JSON.parse(w.writes["stats:session-1"].at(-1) as string);
+  // Another window folds this one's key while it sits idle, as after a weekend.
+  past = { v: 1, ids: [["stats:session-1", written.at]], starts: { [written.start]: 1 }, days: written.days };
+  hidden = true;
+  await w.clock.advance(3 * DAY);
+  await step($);
+  await complete($);
+  const again = JSON.parse(w.writes["stats:session-1"].at(-1) as string);
+  // Only the new day is this key's now; the old one stays in the past entry alone.
+  expect(Object.keys(again.days)).toEqual([dk(NOW + 3 * DAY)]);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  expect(await tileOf(ui, "messages")).toContain('"4"');
+  expect(await tileOf(ui, "sessions")).toContain('"1"');
+  expect(await tileOf(ui, "active")).toContain('"2"');
+  await ui.unmount();
+});
+
+test("usage stats: a key folded before is deleted, not counted again; one used after its fold counts its new days", async ($, on) => {
+  const day = dk(NOW - 5 * DAY);
+  const store = {
+    "stats-past": { v: 1, ids: [["stats:done", NOW - 5 * DAY], ["stats:back", NOW - 5 * DAY]], starts: { [day]: 2 }, days: { [day]: { m: 10, h: hours(9, 10), u: {}, v: 0 } } },
+    "stats:done": { v: 1, at: NOW - 5 * DAY, start: day, days: { [day]: { m: 5, h: hours(9, 5), u: {}, v: 0 } } },
+    "stats:back": { v: 1, at: NOW - HOUR, start: dk(NOW), days: { [dk(NOW)]: { m: 3, h: hours(9, 3), u: {}, v: 0 } } },
+  };
+  const w = world(on, { store });
+  await start($, "desktop");
+  await measure($);
+  expect(w.deletes).toContain("stats:done");
+  expect(w.deletes).not.toContain("stats:back");
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  // 10 in the past entry, 3 new from "back"; two sessions in all (back's start is already past).
+  expect(await tileOf(ui, "messages")).toContain('"13"');
+  expect(await tileOf(ui, "sessions")).toContain('"2"');
+  await ui.unmount();
+});
+
+test("usage stats: by the calendar near midnight, across daylight-saving changes; the 30-day range cuts at its 30th day", async ($, on) => {
+  // 23:30 local on the test day: no day key may shift, whatever the zone's DST dates.
+  const d0 = new Date(NOW);
+  const late = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), 23, 30).getTime();
+  const back = (n: number) => dk(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() - n, 12).getTime());
+  const days: Record<string, any> = {};
+  // One message on each of 32 days spread over 26 weeks (spanning both DST changes of most zones).
+  const offsets = [1, 29, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 175, 178, 180, 181, 182, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  for (const n of offsets) days[back(n)] = { m: 1, h: hours(12, 1), u: { "claude-opus-5-5": [1, 1000, 0, 0, 0, 0.01] }, v: 0 };
+  const w = world(on, { store: { "stats:other": { v: 1, at: NOW - HOUR, start: back(182), days } } });
+  await w.clock.advance(late - NOW);
+  await start($, "desktop");
+  await measure($);
+  await hud($, "expand");
+  let ui = await band($, "desktop");
+  const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
+  // The heatmap reaches 25 weeks back plus this week's days so far; the "All" range, 182 days.
+  const shown = offsets.filter((n) => n <= 25 * 7 + d0.getDay()).length;
+  expect(heat.props.alt).toBe(`Activity over the last 26 weeks: ${shown} active days`);
+  // "All" is the last 182 days: 181 days back is in, 182 is not.
+  expect(await tileOf(ui, "messages")).toContain(`"${offsets.filter((n) => n <= 181).length}"`);
+  await ui.press({ key: "range-30" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  // Days 1 to 29 back and today are the last 30; day 30 is not: offsets 1-11 and 29.
+  expect(await tileOf(ui, "messages")).toContain('"12"');
+  await ui.unmount();
+});
+
+test("usage stats: a damaged huge number never sums to Infinity; more models than the cap join Others", async ($, on) => {
+  const u: Record<string, number[]> = {};
+  for (let i = 0; i < 20; i++) u[`claude-test-${i}`] = [1, 100, 0, 0, 0, 0.01];
+  const store = {
+    "stats:evil": { v: 1, at: NOW - HOUR, start: dk(NOW), days: { [dk(NOW)]: { m: 1e308, h: hours(3, 1e308), u: { "claude-opus-5-5": [1e308, 1e308, 1e308, 1e308, 1e308, 1e308] }, v: 1e308 } } },
+    "stats:evil2": { v: 1, at: NOW - HOUR, start: dk(NOW), days: { [dk(NOW)]: { m: 1e308, h: hours(3, 1e308), u, v: 0 } } },
+  };
+  const w = world(on, { store });
+  await start($, "terminal");
+  await measure($);
+  await hud($, "expand");
+  let ui = await band($, "terminal");
+  // The card drew with its buttons (the fallback line has none), and no Infinity or NaN.
+  expect(await ui.find({ type: "Button", key: "tab-models" })).toBeDefined();
+  expect(await texts(ui)).not.toMatch(/Infinity|NaN/);
+  await ui.press({ key: "tab-models" });
+  await ui.unmount();
+  ui = await band($, "terminal");
+  const table = await texts(ui);
+  expect(table).toContain("Others");
+  expect(table).not.toMatch(/Infinity|NaN/);
+  await ui.unmount();
+  expect(w.ran).toEqual([]);
 });

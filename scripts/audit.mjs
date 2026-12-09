@@ -75,16 +75,19 @@ const EXACT = [
   ["compactPress", /compactPress/g, 2],
   ["$.clock.every(", /\$\.clock\.every\(/g, 1],
   ["$.clock.after(", /\$\.clock\.after\(/g, 1],
-  ["$.store.set(", /\$\.store\.set\(/g, 4],
+  ["$.store.set(", /\$\.store\.set\(/g, 6],
 ];
 
 // The mod's own store holds these keys and no other: the shared limits, the week's readings,
-// one entry per session (turns:<id>), and the four pill switches.
+// one entry per session (turns:<id>), the seven pill switches, one stats entry per session
+// (stats:<id>) and the past stats entry.
 const STORE_KEYS = [
   ['SHARED_KEY', '"limits"'],
   ['WEEK_KEY', '"week"'],
   ['TURNS_PREFIX', '"turns:"'],
   ['PREFS_KEY', '"prefs"'],
+  ['STATS_PREFIX', '"stats:"'],
+  ['PAST_KEY', '"stats-past"'],
 ];
 // Each line that writes the store, whole (trimmed), as it must read: the key, then what is
 // written. Each appears exactly once, and no other line writes.
@@ -93,6 +96,51 @@ const STORE_SETS = [
   "if (!stored || !(stored.at > at)) await $.store.set(SHARED_KEY, limits);",
   "await $.store.set(WEEK_KEY, week);",
   "await $.store.set(PREFS_KEY, prefsOf(next));",
+  "await $.store.set(statsKey, { v: STATS_VERSION, at: await $.clock.now(), start: dayOnly(myStats.start), days: daysOf(myStats.days, oldest) });",
+  "await $.store.set(PAST_KEY, { v: STATS_VERSION, ids: past.ids, starts: past.starts, days: daysOf(past.days, oldest) });",
+];
+// The stats entry's key: none, or stats:<this session's id>.
+const STATS_KEY_LINES = ["let statsKey = null;", "statsKey = null;", "statsKey = STATS_PREFIX + (await $.session.id());"];
+// What the stats entry writes: this session's days, set only empty or from the stored entry as
+// statsOf rebuilt it; each day one blankDay (numbers only), counted by countMessage/countUsage.
+const MINE_LINES = ["let myStats = emptyStats();", "myStats = emptyStats();", "myStats = { start: entry.start, days: entry.days };"];
+const BLANK_DAY_BODY = "  return { m: 0, h: new Array(24).fill(0), u: {}, v: 0 };";
+// Both stats writes pass their days through daysOf, which rebuilds each day from blankDay with
+// these exact pieces: counts capped finite numbers, model ids that match MODEL_RE, day keys that
+// match DAY_RE. Each line must stand exactly once.
+// daysOf, whole: the one function both stats writes pass their days through.
+const DAYS_OF_LINES = [
+  "function daysOf(raw, oldest) {",
+  "  const out = {};",
+  "  if (!raw || typeof raw !== \"object\") return out;",
+  "  for (const [k, d] of Object.entries(raw)) {",
+  "    if (!DAY_RE.test(k) || k < oldest || !d || typeof d !== \"object\") continue;",
+  "    const day = blankDay();",
+  "    day.m = count(d.m);",
+  "    day.v = count(d.v);",
+  "    if (Array.isArray(d.h)) for (let i = 0; i < 24; i++) day.h[i] = count(d.h[i]);",
+  "    if (d.u && typeof d.u === \"object\") {",
+  "      for (const [id, row] of Object.entries(d.u).slice(0, 200)) {",
+  "        if (modelKey(id) !== id || !Array.isArray(row)) continue;",
+  "        // Past the cap, a model joins \"other\": merged days never lose a model's figures.",
+  "        const key = Object.prototype.hasOwnProperty.call(day.u, id) || Object.keys(day.u).length < DAY_MODELS ? id : \"other\";",
+  "        if (!Object.prototype.hasOwnProperty.call(day.u, key)) day.u[key] = [0, 0, 0, 0, 0, 0];",
+  "        for (let i = 0; i < 6; i++) day.u[key][i] = count(day.u[key][i] + count(row[i]));",
+  "      }",
+  "    }",
+  "    out[k] = day;",
+  "  }",
+  "  return out;",
+  "}"
+];
+const STATS_SANITIZER_LINES = [
+  "const count = (v) => (Number.isFinite(v) && v >= 0 ? Math.min(v, NUMBER_CAP) : 0);",
+  "const dayOnly = (k) => (typeof k === \"string\" && DAY_RE.test(k) ? k : \"\");",
+  "const DAY_RE = /^\\d{4}-\\d{2}-\\d{2}$/;",
+  "const MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;",
+  "if (!DAY_RE.test(k) || k < oldest || !d || typeof d !== \"object\") continue;",
+  "if (modelKey(id) !== id || !Array.isArray(row)) continue;",
+  "return MODEL_RE.test(id) && !NOT_KEYS.includes(id) ? id : \"other\";",
 ];
 // The session entry's fields, in order, between that first line and its closing "});".
 const TURNS_FIELDS = ["v: TURNS_VERSION,", "at: await $.clock.now(),", "readings,", "cache,", "compacted,", "seenTtl,", "saved: savedUsd,", "lastPrompt,", "lastPrompt5h,", "team,", "main: mainTotals,", "mainEffort,"];
@@ -203,7 +251,7 @@ ok("no forbidden pattern on a code line");
     const n = setLines.filter(([l]) => l === want).length;
     if (n !== 1) fail(`store write "${want}" appears ${n} times, want 1`);
   }
-  ok("each store write is one of the four listed lines, each once");
+  ok(`each store write is one of the ${STORE_SETS.length} listed lines, each once`);
   // The session entry: its fields as listed, and its key only ever turns:<this session's id>.
   const turnsAt = lines.findIndex((l) => l.trim() === STORE_SETS[0]);
   const fields = [];
@@ -215,6 +263,37 @@ ok("no forbidden pattern on a code line");
     if (!TURNS_KEY_LINES.includes(line.trim())) fail(`${MODULE}:${i + 1} turnsKey set to something else: ${line.trim()}`);
   });
   ok("turnsKey: null or turns:<session id> only");
+  // The stats entry: its key only ever stats:<this session's id>; its days only numbers.
+  lines.forEach((line, i) => {
+    if (isComment(line)) return;
+    if (/\bstatsKey\s*=(?!=)/.test(line) && !STATS_KEY_LINES.includes(line.trim())) fail(`${MODULE}:${i + 1} statsKey set to something else: ${line.trim()}`);
+    if (/\bmyStats\s*=(?!=)/.test(line) && !MINE_LINES.includes(line.trim())) fail(`${MODULE}:${i + 1} the stats days set to something else: ${line.trim()}`);
+  });
+  ok("statsKey: null or stats:<session id> only; this session's days set only empty or from statsOf");
+  const blankDef = lines.findIndex((l) => /^function blankDay\(\) \{$/.test(l));
+  if (blankDef < 0 || lines[blankDef + 1] !== BLANK_DAY_BODY || lines[blankDef + 2] !== "}") fail(`blankDay is not exactly the numbers-only day (line ${blankDef + 1})`);
+  else ok(`a stats day: messages, 24 hours, per-model numbers, saved (blankDay at line ${blankDef + 1})`);
+  // The stats days are written by these functions alone, each by its exact name.
+  for (const [name, want] of [["countMessage", 3], ["countUsage", 3]]) {
+    const got = (code.match(new RegExp(String.raw`\b${name}\b`, "g")) ?? []).length;
+    if (got !== want) fail(`${name} appears ${got} times, want ${want} (its definition and its calls)`);
+  }
+  ok("stats days counted only by countMessage and countUsage");
+  for (const want of STATS_SANITIZER_LINES) {
+    const n = lines.filter((l) => !isComment(l) && l.trim() === want).length;
+    if (n !== 1) fail(`stats sanitizer line appears ${n} times, want 1: ${want}`);
+  }
+  if ((code.match(/\bfunction daysOf\(/g) ?? []).length !== 1 || (code.match(/\b(const|let|var)\s+(daysOf|dayOnly|count|modelKey)\s*=|\b(daysOf|dayOnly|modelKey)\s*=(?!=)/g) ?? []).filter((m) => !/const (count|dayOnly) =/.test(m)).length !== 0) fail("daysOf, dayOnly, count or modelKey is defined twice or rebound");
+  {
+    const at = lines.findIndex((l) => l === DAYS_OF_LINES[0]);
+    if (at < 0 || JSON.stringify(lines.slice(at, at + DAYS_OF_LINES.length)) !== JSON.stringify(DAYS_OF_LINES)) fail(`daysOf is not exactly the listed ${DAYS_OF_LINES.length} lines (line ${at + 1})`);
+  }
+  ok(`stats writes pass through daysOf and dayOnly; their ${STATS_SANITIZER_LINES.length} key lines as listed`);
+  // No compound or chained assignment to a store key: it stays the prefix plus the session id.
+  lines.forEach((line, i) => {
+    if (!isComment(line) && /\b(statsKey|turnsKey)\s*(\+|-|\*|\/|%|\|\||&&|\?\?|\|)=/.test(line)) fail(`${MODULE}:${i + 1} a store key changed in place: ${line.trim()}`);
+  });
+  ok("store keys never changed in place");
   // The prefs value: built by the one seven-boolean prefsOf, never shadowed or rebound.
   const prefsDef = lines.findIndex((l) => /^function prefsOf\(p\) \{$/.test(l));
   if (prefsDef < 0 || lines[prefsDef + 1] !== PREFS_BODY || lines[prefsDef + 2] !== "}") fail(`prefsOf is not exactly the seven-boolean function (line ${prefsDef + 1})`);

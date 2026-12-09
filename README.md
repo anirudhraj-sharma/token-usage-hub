@@ -32,6 +32,7 @@ What this mod promises, exactly:
 - **Zero telemetry.** Nothing about you or your sessions leaves your computer. There is no analytics, no phone-home, no crash report.
 - **Zero extra Anthropic requests and zero model tokens.** It never counts tokens with the API, never polls a usage endpoint, and never adds anything to the system prompt, the messages or the tools. Watching costs nothing.
 - **It only observes.** It shows numbers that Claude Code already pushes to every mod after each turn: context size, plan limits, prompt-cache state, cost and subagent usage.
+- **Zero file reads.** The usage stats in the card (tiles, heatmap, models table) come only from the mod's own store, counted from those pushed numbers. It never reads `~/.claude/stats-cache.json`, your transcripts, or any other file, so the stats start on the day you install v1.2.0 and fill in from there.
 
 What it does not claim: it is not a sandbox and does not protect you from other plugins. The guarantees above are about this module only.
 
@@ -45,8 +46,8 @@ What it does not claim: it is not a sandbox and does not protect you from other 
    | macOS | `shasum -a 256 hooks/token-usage-hub.mjs` |
    | Linux | `sha256sum hooks/token-usage-hub.mjs` |
 
-   Expected SHA-256 of `hooks/token-usage-hub.mjs` for **v1.1.0**:
-   `58E9E8FD58565709B6EB52C17F291EBAA9D489329B8B9954C900499A6997E438`
+   Expected SHA-256 of `hooks/token-usage-hub.mjs` for **v1.2.0**:
+   `AEC2792AFFF7D46A48B09CEE4AB55D3B586EAA28E4163F64BEE37F0FB334D2EB`
 
 2. Run the audit: `node scripts/audit.mjs`. It ends with `AUDIT PASSED`, or names each rule that failed.
 3. Ask Claude Code what the module can reach: `claude plugin validate . --strict`, then `claude plugin validate . --json`.
@@ -56,7 +57,7 @@ What it does not claim: it is not a sandbox and does not protect you from other 
 No single scanner proves that code is safe. Each layer below checks something different; together they leave little room to hide.
 
 1. **Claude Code's own validator.** `claude plugin validate . --strict` must exit 0. Then `claude plugin validate . --json` and read the module's `uses`:
-   - `uses.calls` is the exact list of `$` calls in the code. For v1.1.0 it is still these 19, the same as v1.0.0: `agent.list`, `clock.after`, `clock.every`, `clock.now`, `command.register`, `command.run`, `env.get`, `session.id`, `session.model`, `session.usage`, `state.get`, `state.set`, `store.delete`, `store.get`, `store.keys`, `store.set`, `ui.invalidate`, `ui.resolve`, `ui.toast`. There is no `http`, `fs`, `process` or `prompt` call.
+   - `uses.calls` is the exact list of `$` calls in the code. For v1.2.0 it is still these 19, the same as v1.0.0 and v1.1.0: `agent.list`, `clock.after`, `clock.every`, `clock.now`, `command.register`, `command.run`, `env.get`, `session.id`, `session.model`, `session.usage`, `state.get`, `state.set`, `store.delete`, `store.get`, `store.keys`, `store.set`, `ui.invalidate`, `ui.resolve`, `ui.toast`. There is no `http`, `fs`, `process` or `prompt` call: the stats card reads no file.
    - `uses.hosts.named` is `[]`: the module names no host.
    - `breaksPromptCache` is `false`.
    - The top-level `hosts.unread` lists the module with the reason `process`. That is Claude Code's label for "can run a slash command": the one `$.command.run` call, which runs the built-in `/compact` only when you click **Compact**. It starts no operating-system process.
@@ -67,25 +68,27 @@ No single scanner proves that code is safe. Each layer below checks something di
    ```powershell
    skillspector scan . --no-llm
    ```
-   For v1.1.0 (SkillSpector 2.13.9) both scans report a risk score of **0/100** and "No security issues detected". The recommendation still reads `CAUTION` and the inspection is marked `partial`: without its LLM stage, the static parser cannot fully resolve every expression in a 3,000-line module. That is the scanner stating its own limits, and it is why the other four layers exist.
-3. **The test suite.** `claude plugin test .` runs 82 tests in Claude Code's mod test kit. Among them: hours of replayed events never run a command or compact on their own; every observing hook passes its event's result on unchanged; the Compact button runs `/compact` exactly once per click; the store keeps no prompt, answer or task text, and its `prefs` key holds exactly four booleans; the Desktop band stays two lines at every width from 30 to 220 columns, and one column more never takes a word away; every pill icon keeps 3:1 contrast on dark and light backgrounds. Since v1.1.0 also: the Desktop lean preset gives one row of 5h · 7d · Cache · Cost · Saved and the ▲ at 720 px in 13, 14 and 15 px fonts; six or seven pills keep the two rows; the stored switches are exactly seven booleans (anything else reads as shown, extra keys are dropped) and one always stays on; mid-turn the context shows the latest request's tokens, never `☀ 0`; the cache-bust count, the cold-compact nudge, the heavy-turn warning and the spend by effort appear where they should; none of them is stored.
-4. **The static audit.** `node scripts/audit.mjs` is a zero-dependency script that greps the module for every forbidden pattern (network, files, programs, timers, `eval`, prompt or answer hooks, automatic compaction) and counts the allowed ones exactly (one `$.command.run`, one `$.clock.every`, one `$.clock.after`, four `$.store.set`). It also checks the store closely: it is reached only as `$.store.get/set/keys/delete(` (no alias or computed name); it has exactly four keys (`limits`, `week`, `turns:`, `prefs`); each write is one fixed line; a session entry has a fixed list of fields; and only a seven-boolean function builds what goes under `prefs`. A key named `context` (which could hand text to the model) fails everywhere but on the eight exact lines of the seven pill switches. The module has no block comments, so no code can hide from these checks behind one. The same audit runs in [GitHub Actions](.github/workflows/audit.yml) on every push and pull request, with read-only permissions, no secrets and no installs.
-5. **Pin and hash.** Install from the tag (`git checkout v1.1.0`), compare the SHA-256 above, and read the single `.mjs` yourself. You can also ask Claude to review it with `/security-review`.
+   For v1.2.0 (SkillSpector 2.13.9) both scans report a risk score of **0/100** and "No security issues detected". The recommendation still reads `CAUTION` and the inspection is marked `partial`: without its LLM stage, the static parser cannot fully resolve every expression in a 3,000-line module. That is the scanner stating its own limits, and it is why the other four layers exist.
+3. **The test suite.** `claude plugin test .` runs 95 tests in Claude Code's mod test kit. Among them: hours of replayed events never run a command or compact on their own; every observing hook passes its event's result on unchanged; the Compact button runs `/compact` exactly once per click; the store keeps no prompt, answer or task text, and its `prefs` key holds exactly four booleans; the Desktop band stays two lines at every width from 30 to 220 columns, and one column more never takes a word away; every pill icon keeps 3:1 contrast on dark and light backgrounds. Since v1.1.0 also: the Desktop lean preset gives one row of 5h · 7d · Cache · Cost · Saved and the ▲ at 720 px in 13, 14 and 15 px fonts; six or seven pills keep the two rows; the stored switches are exactly seven booleans (anything else reads as shown, extra keys are dropped) and one always stays on; mid-turn the context shows the latest request's tokens, never `☀ 0`; the cache-bust count, the cold-compact nudge, the heavy-turn warning and the spend by effort appear where they should; none of them is stored. Since v1.2.0 also: a session's stats entry holds only numbers, day keys and model ids (no prompt, answer or task text); other sessions' days add in and each session counts once; the 7-day and 30-day ranges cut by day; a session idle for two days folds into `stats-past` exactly once, and a fold that another session's write overwrote keeps its key and still counts; a window folded by another while still open counts its old days once; damaged or other-version entries are read safely or dropped, and a damaged huge number never shows as `Infinity`; more than 12 models a day join "Others"; days older than 27 weeks go; a reload keeps the session's own days; days follow the calendar near midnight across daylight-saving changes; the heatmap's busiest day is the strongest blue; the terminal card draws shaded blocks and no pictures.
+4. **The static audit.** `node scripts/audit.mjs` is a zero-dependency script that greps the module for every forbidden pattern (network, files, programs, timers, `eval`, prompt or answer hooks, automatic compaction) and counts the allowed ones exactly (one `$.command.run`, one `$.clock.every`, one `$.clock.after`, six `$.store.set`). It fails on any `$.fs` call, so the stats can never read a file. It also checks the store closely: it is reached only as `$.store.get/set/keys/delete(` (no alias or computed name); it has exactly six keys (`limits`, `week`, `turns:`, `prefs`, `stats:`, `stats-past`); each write is one fixed line; a session entry has a fixed list of fields; only a seven-boolean function builds what goes under `prefs`; the stats key is only ever `stats:<this session's id>` and is never changed in place; a stats day is one fixed numbers-only shape; only two counting functions add to it; and both stats writes pass their days through one cleaning function, `daysOf`, whose every line the audit fixes, so even a changed counter could not write text. A key named `context` (which could hand text to the model) fails everywhere but on the eight exact lines of the seven pill switches. The module has no block comments, so no code can hide from these checks behind one. The same audit runs in [GitHub Actions](.github/workflows/audit.yml) on every push and pull request, with read-only permissions, no secrets and no installs.
+5. **Pin and hash.** Install from the tag (`git checkout v1.2.0`), compare the SHA-256 above, and read the single `.mjs` yourself. You can also ask Claude to review it with `/security-review`.
 
 See [SECURITY.md](SECURITY.md) for the full list of invariants and how to report a problem.
 
 ### What Is Stored Locally
 
-The mod keeps one small JSON file, its own store, at `~/.claude/plugins/store/token-usage-hub_<marketplace>-<id>.json`. Claude Code gives every mod such a file; this mod reads and writes no other file. It holds four kinds of key:
+The mod keeps one small JSON file, its own store, at `~/.claude/plugins/store/token-usage-hub_<marketplace>-<id>.json`. Claude Code gives every mod such a file; this mod reads and writes no other file. It holds six kinds of key:
 
 | Key | What it holds | Kept for |
 | --- | --- | --- |
 | `limits` | The last 5-hour and 7-day readings (percent used, reset time) and when they were taken, so a new session shows them at once. | Replaced by each newer reading. |
 | `week` | 7-day readings, at most one per half hour, for the pace forecast. | The current weekly window only. |
 | `turns:<session id>` | Per-session counters: context sizes, token totals, cache reads and writes, estimated costs, and per-subagent totals with the subagent's model, effort and type label. | At most the 30 most recent sessions, each dropped after 8 idle days. |
+| `stats:<session id>` | The session's usage per local day: messages (your prompts and the main thread's replies), messages per hour, and per model the requests, input, output, cache-read and cache-write tokens, their estimated cost, and what the prompt cache saved. Numbers, day keys and model ids only. | Folded into `stats-past` after 2 idle days. |
+| `stats-past` | The same day figures for sessions folded in, the number of sessions started each day, and the keys of the folded sessions (so none counts twice). | Days older than 27 weeks are dropped. |
 | `prefs` | Which of the seven pills show: `{ "context": true, "fiveHour": true, "sevenDay": true, "cache": true, "cost": true, "saved": true, "models": true }`. Seven true/false values and nothing else. A v1.0.0 value (four keys) reads as all shown for the three new ones. | Until you change them. |
 
-Only numbers, timestamps, model ids, subagent-type labels and the seven pill switches are stored. The v1.1.0 insights (cache busts, heavy turns, spend by effort) live in memory only and start over when the mod reloads. **Never** your prompts, Claude's replies, code, file contents, file names or subagent task descriptions. Delete the file at any time to reset the mod; it starts over cleanly.
+Only numbers, timestamps, day keys, model ids, subagent-type labels and the seven pill switches are stored. The v1.1.0 insights (cache busts, heavy turns, spend by effort) live in memory only and start over when the mod reloads. **Never** your prompts, Claude's replies, code, file contents, file names or subagent task descriptions. Delete the file at any time to reset the mod; it starts over cleanly.
 
 ## What it looks like
 
@@ -94,15 +97,15 @@ Terminal, collapsed (default):
 ☀ 107k ▂▃▅ ↑6.3k │ ≈ $4.32 (+$0.84) │ 5h ━━╍─── 42% ↻14:30 │ 7d ━━━─── 31% ↻Sat │ cache 38 min │ 7 agents   ▲
 
 Terminal, expanded (press ▲):
-╭ Token Usage Hub · Opus 5.5 · ≈ $4.32 (+$0.84 · +2% 5h) ─────────────────── ▼ ╮
-│ Context  ██████░░░░░░░░░░░░░░░░░░░░░░░░ 11%                                  │
-│ ☀ Clear · 107k of 1M · ▂▃▅ ↑6.3k                               [ Compact ]   │
-│ 5-hour   █████████▒▒▒░░░░░░░░░░░░░░░░░░ 42%                                  │
-│ resets 14:30 · on pace for ~78% by reset                                     │
-│ 7-day    █████████░░░░░░░░░░░░░░░░░░░░░ 31%                                  │
-│ resets Sat 12/12 09:00 · → 65% · 9.9%/day · today +3%                        │
-│ Prompt cache warm · 38 min left · until 15:02     Session · Opus 5.5 · …     │
-│ read from cache: last 98% · session 95% · saved ≈ $1.20                      │
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Overview Models                          All 30d 7d │ [ Compact ] │ ▼        │
+│ Total tokens          Messages              Sessions                         │
+│ 4.1B ≈ $3.0k          62,156                121                              │
+│ Active days           Peak hour             Favorite model                   │
+│ 95                    3 AM                  Opus 5.5                         │
+│ ······░░▒▒··▓▓██░░··········▒▒▓▓▓▓██····░░▒▒▒▒▓▓██████▓▓                     │
+│ (seven rows of shaded blocks, one column a week, 26 weeks)                   │
+│ You've used ~110,056× more tokens than A Christmas Carol.                    │
 │ Visible bars: ✓ Context · ✓ 5h · ✓ 7d · ✓ Cache · ✓ Cost · ✓ Models │ Desktop lean · All │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -111,7 +114,7 @@ Desktop, collapsed: two lines of tinted pills filling the width, each with a hov
 [  98% │ 1h00  ] [  ≈ $4.5 │ +$0.18  ] [  Saved ≈ $0.88  ] [  Opus 5.5 · xhigh │ 2  ] ▲
 ```
 
-In the **Desktop app** the band is two lines of tinted pills with vector icons, rounded gauges and hover cards, and the card draws rounded capsule bars. Every icon is plain inline vector shapes (no script, link or outside image) and keeps at least 3:1 contrast on the app's dark and light backgrounds.
+In the **Desktop app** the band is two lines of tinted pills with vector icons, rounded gauges and hover cards, and the card draws six rounded tiles beside a 26-week heatmap of rounded blue squares. Every icon is plain inline vector shapes (no script, link or outside image) and keeps at least 3:1 contrast on the app's dark and light backgrounds.
 
 ## What it shows
 
@@ -140,20 +143,21 @@ The bottom line, left to right, each pill one you can switch off:
 - **Bottom line, step by step:** the effort (`Opus · xhigh`); the cache's hit share (`98% │`); the last prompt's cost (`│ +$0.18`); the model's version (`Opus 5.5`); the `≈` on the cost and on Saved together; then full words, one pill at a time: `cache 98% │ 54 min`, Saved's cents, the cost's cents (`≈ $4.50 │ +$0.18`), the subagents in words.
 - How far a line climbs depends on the window, the font size and the numbers. In a window about 720 px wide, the labels and the short words fit; from about 1,000 px, every word fits.
 - **Narrowest:** the numbers alone (`32%`, `54m`, `$4.5`, `Saved $0.88`, `Opus │ 2`), with shorter gauges. Only when even these do not fit does a line give up a pill: below, Saved first, then Models, then Cost; on top, any extra pill first, then the 7-day pill, then Context. The ▲ is never cut.
-- The hover cards and the expanded card always keep the full words (for example `effort extra high`). In the card, the bars grow with the window, and the bottom half sits side by side at 100 columns or more.
+- The hover cards always keep the full words (for example `effort extra high`).
 
-**Expanded card:**
-- **Context, 5-hour, 7-day** bars with reset times and a pace forecast ("on pace for ~78% by reset", or "⚠ out Sun night").
-- **Prompt cache:** warm or cold, time left and expiry time, 5-minute or 1-hour lifetime, share read from the cache (last request and session), dollars saved, the cause of a miss, and a warning when a `/model` switch means the next message rewrites the whole cache (with the cost and the time to switch back).
-- **Session and subagents:** main-thread tokens, model and effort; subagents grouped by model with their effort split and cost; running agents and their latest tool; the last batch; and the estimated savings from delegating to cheaper models. A thread with no subagent yet shows one muted line instead, "No subagents yet".
-- **Compact button** (see below).
-- **Visible bars:** the switches for all seven pills, and the **Desktop lean** and **All** presets (see [Controls](#controls)).
-- **Insights (v1.1.0)**, from the figures already pushed, with no new request:
-  - **Live context:** during a turn, the Context pill and the card show the latest request's tokens (input, cache read and cache write) instead of `☀ 0`; the turn's end records the official reading and its micro-bar as before.
-  - **Cache-bust autopsy:** in the Cache hover card and the card's Prompt cache section, `Cache busts: 3 · ≈ $1.20 rewritten · last: model changed` (a miss, an idle lapse, a `/model` switch or a compaction's rewrite).
-  - **Cold-compact nudge:** above 120k of context with an expired cache, a quiet line beside Compact and in the cache card: `Cache is cold — best moment to Compact before your next turn (avoids ≈ $X rewrite)`. Advice only: it never compacts.
-  - **Heavy turn:** a turn of 15 main-thread requests or more, +40k of context, or ≈ $5 shows `⚠ Heavy turn: N steps · +Xk · ≈ $Y` in amber in the Context and Cost hover cards and the card; the next normal turn clears it.
-  - **Spend by effort:** in the Cost and Models hover cards and the card's Session section, `By effort: xhigh ≈ $61 (78%) · med ≈ $11 (14%)` (only the levels used) and `Output & thinking: 64% of cost (3% of tokens)`.
+**Expanded card (v1.2.0): usage stats.** Pressing ▲ opens a short card, about 240 px tall in the Desktop app, so the switches at its foot are never pushed out of view. The limits, cache and subagent details live in the pills' hover cards.
+- **Header, one line:** the **Overview** and **Models** tabs on the left; on the right the **All**, **30d** and **7d** ranges, the **Compact** button (busy-aware, see below) and the ▼. When the cache is cold and the context is above 120k, a quiet `Cold cache: compact first` sits beside Compact. It is advice only.
+- **Overview:** six rounded tiles: **Total tokens** with their estimated cost (`4.1B ≈ $3.0k`), **Messages**, **Sessions**, **Active days**, **Peak hour** (`3 AM`) and **Favorite model** (the model with the most requests). Beside them (below them in a narrow window) a **26-week activity heatmap**: seven rows of rounded 8 px squares, one column a week, on a five-step blue scale that reads on dark and light backgrounds. The busiest day is the strongest blue. In a terminal the heatmap is seven rows of shaded blocks (`·░▒▓█`). Under them, a classic-book line: `You've used ~110,056× more tokens than A Christmas Carol.` (The book changes each day. Sizes are rough token counts.)
+- **Models:** one row per model for the range (Model · Input · Output · Cache read · Cache write · ≈ Cost; the five costliest, then the rest as one line), and the range's total spent and what the prompt cache saved.
+- **Visible bars:** the switches for all seven pills, and the **Desktop lean** and **All** presets (see [Controls](#controls)). Always the last line.
+- **Where the figures come from:** every session counts its own messages and its requests' tokens, per model and per day, in the mod's store (see [What Is Stored Locally](#what-is-stored-locally)). A message is one of your prompts or one reply on the main thread; subagent requests add tokens and cost, not messages. A session counts on the day it starts. Nothing older than this version is known, because no file is read: on the first day the heatmap has one square, and it fills over 26 weeks. Another session's newest figures appear when you open the card, or within 5 minutes. Known limits: a message count includes each main-thread reply, so a long agentic turn adds many; and if two windows fold the same old sessions at the very same moment, one window's fold can be lost (rare; its figures are then missing, never doubled).
+- **Insights (v1.1.0)**, in the hover cards, from the figures already pushed, with no new request:
+  - **Live context:** during a turn, the Context pill shows the latest request's tokens (input, cache read and cache write) instead of `☀ 0`; the turn's end records the official reading and its micro-bar as before.
+  - **Cache-bust autopsy:** in the Cache hover card, `Cache busts: 3 · ≈ $1.20 rewritten · last: model changed` (a miss, an idle lapse, a `/model` switch or a compaction's rewrite).
+  - **Cold-compact nudge:** above 120k of context with an expired cache, a line in the cache card: `Cache is cold — best moment to Compact before your next turn (avoids ≈ $X rewrite)`, and the quiet hint beside Compact in the card. Advice only: it never compacts.
+  - **Heavy turn:** a turn of 15 main-thread requests or more, +40k of context, or ≈ $5 shows `⚠ Heavy turn: N steps · +Xk · ≈ $Y` in the Context and Cost hover cards; the next normal turn clears it.
+  - **Spend by effort:** in the Cost and Models hover cards, `By effort: xhigh ≈ $61 (78%) · med ≈ $11 (14%)` (only the levels used) and `Output & thinking: 64% of cost (3% of tokens)`.
+- **In a terminal** there are no hover cards, so the limit, cache and subagent details show only as the collapsed row's short words (reset times, pace, cache time left, agent count).
 
 Every dollar figure is an estimate at API list prices. It is marked `≈` wherever there is room; the narrowest Desktop pills drop the `≈` to save space, and their hover cards keep it.
 
@@ -162,6 +166,8 @@ Every dollar figure is an estimate at API list prices. It is marked `≈` wherev
 | Control | What it does |
 | --- | --- |
 | **▲ / ▼** at the end of the band | Opens or closes the card. This is the zero-token way to toggle it. |
+| **Overview** · **Models** (in the card) | Switches the card between the tiles and heatmap, and the models table. Kept for this session. |
+| **All** · **30d** · **7d** (in the card) | The range the tiles and the table count: the 26 weeks kept, the last 30 days, or the last 7. The heatmap always shows 26 weeks. |
 | `/hud` | Hides or shows the band for this session. |
 | `/hud hide` · `/hud show` | Hides or shows the band. |
 | `/hud expand` · `/hud collapse` | Opens or closes the card (handy in a terminal). |
@@ -169,13 +175,13 @@ Every dollar figure is an estimate at API list prices. It is marked `≈` wherev
 | **Desktop lean** · **All** (in the card) | Lean: 5h · 7d · Cache · Cost · Saved on, Context and Models off (one row in the Desktop app). All: every pill on. |
 | `/hud toggle context` · `5h` · `7d` · `cache` · `cost` · `saved` · `models` | The same from the keyboard (`model` and `agents` also name Models, `savings` names Saved, `week` names 7d). |
 | `/hud preset lean` · `/hud preset all` | The presets from the keyboard. Display-only answer. |
-| **Compact** (in the card) | Runs `/compact`, exactly as if you typed it. |
+| **Compact** (in the card's header) | Runs `/compact`, exactly as if you typed it. |
 
 In a terminal, focus the band with **ctrl+x tab** (or click it in fullscreen mode), then use Tab or the arrow keys and Enter. The band has no hotkeys, so a stray key press can never press a button.
 
 `/hud` answers with a line for you only; the answer is marked as display-only, so it goes in no request to the model. `/clear` and `/resume` reset the band to visible and collapsed.
 
-The pill switches are kept in the mod's store (see [What Is Stored Locally](#what-is-stored-locally)), so they last across sessions and `/clear`. In a terminal they hide the matching parts of the one-line row: the cost, the cache countdown and the agent count. The terminal row has no Saved part, so its card offers the other three switches. The expanded card always shows every section.
+The pill switches are kept in the mod's store (see [What Is Stored Locally](#what-is-stored-locally)), so they last across sessions and `/clear`. In a terminal they hide the matching parts of the one-line row: the cost, the cache countdown and the agent count. The terminal row has no Saved part, so its card offers the other three switches. The expanded card shows the same stats whichever pills are on.
 
 ### The Compact button
 
@@ -198,7 +204,7 @@ Which pills show is not an option here: switch them live in the card or with `/h
 - **No network.** No requests of any kind. The module runs in Claude Code's mod sandbox, which has no network or Node APIs; `claude plugin validate` lists every host a module names, and it lists none here.
 - **No polling.** Limits, context and cache figures are pushed by Claude Code after each turn. The 5-hour and 7-day readings are shared between your sessions through the mod's own store, so a new session shows the last reading at once.
 - **One small display timer.** It refreshes the cache countdown once a minute, only while the band is visible and the prompt cache is warm. It reads only the clock. It stops on `/hud hide`, when no attached screen shows the band (collapsed with ctrl+x ctrl+a, or a survey in its place), when the cache expires, and when the session ends.
-- **No files, no programs.** It reads no settings, login or credential files and starts no programs. It reads seven environment variables: the three locale variables and four prompt-cache switches (`DISABLE_PROMPT_CACHING`, `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H`).
+- **No files, no programs.** It reads no file at all (no settings, login or credential files, no `stats-cache.json`, no transcripts) and starts no programs. It reads seven environment variables: the three locale variables and four prompt-cache switches (`DISABLE_PROMPT_CACHING`, `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H`).
 - **Never reads your prompts or Claude's answers,** and never sends a message on your behalf. It has no prompt hooks. The GO pill of the original band is removed.
 - **Zero model tokens from watching.** Every hook passes its event on unchanged and adds nothing to the system prompt, the messages or the tools.
 - **Desktop pictures.** Icons and bars are small SVG documents the app draws as images: no scripts, no links, nothing loaded. Each names only the standard SVG namespace, `http://www.w3.org/2000/svg`, which every SVG image must carry; it is an identifier, and nothing is fetched from it. An image cannot follow the theme, so the pictures use fixed mid-tone colours, each checked at 3:1 or better against both a dark and a light page; every word uses the theme's own colours.
@@ -220,7 +226,7 @@ cd token-usage-hub
 ```
 
 ```powershell
-git checkout v1.1.0
+git checkout v1.2.0
 ```
 
 Check the hash (see [the 30-second check](#zero-telemetry--verify-it-yourself-30-seconds)), then install from the folder:
@@ -263,5 +269,6 @@ Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
 
 - Engine and band adapted from **token-weather-usage** by Eric Cologni (augiefra/claude-mods, commit `e14b505`), Apache-2.0, which itself credits Anthropic's Token Weather example, HolyGrail's usage-meter, Daniel San's prompt-cache-control and Anji Xu's agentpane (MIT).
 - Collapse toggle, Compact deferral and card layout adapted from **usage-quota** by Anant Raghunath (anantraghunath/claude-code-usage-quota-mod, commit `5444bb3`), MIT.
+- The v1.2.0 stats card's layout (six tiles, a 26-week heatmap, a book comparison) follows the idea of **claude-usage-tile** by Timur Muidinov (lettimknow/claude-usage-tile, MIT). The code is written for this mod and copies none of it; its figures come from the mod's own store, not from transcripts.
 
 Author: [anirudhraj-sharma](https://github.com/anirudhraj-sharma)
