@@ -15,7 +15,8 @@ lines (context and limits; cache, cost, savings and models), with switches for e
 pill, presets and a one-row layout when the chosen pills fit (v1.1.0); live
 mid-turn context, cache-bust, heavy-turn and effort insights (v1.1.0); the
 expanded card replaced by usage stats kept in the mod's own store: six tiles, a
-26-week heatmap, a book line and a models table (v1.2.0); a manual Compact button; the /hud command; the engine's own
+26-week heatmap, a book line and a models table (v1.2.0); a quieter look, with the
+switches in the card's Bars tab, flat tiles and hairline pill borders, slim segmented controls, with no Compact button: the mod is strictly read-only and runs no command (v1.3.0); the /hud command; the engine's own
 prompt-cache figures read first; English by default; /clear and /resume handled.
 
 The NOTICE of augiefra/claude-mods follows, unchanged.
@@ -71,10 +72,10 @@ under the MIT License:
   SOFTWARE.
 ----- end NOTICE of augiefra/claude-mods -----
 
-The collapse toggle, the Compact button's deferral, the card layout and the bars
+The collapse toggle, the card layout and the bars
 of boxes in hooks/token-usage-hub.mjs are adapted from usage-quota v0.1.6
 (anantraghunath/claude-code-usage-quota-mod at commit 5444bb3). No network,
-file, process or auto-compact code of usage-quota is included. usage-quota is
+file, process, command or auto-compact code of usage-quota is included. usage-quota is
 licensed under the MIT License:
 
   MIT License

@@ -7,8 +7,8 @@
 //   node scripts/audit.mjs <folder>   (audit another copy of the mod)
 //
 // It fails (exit code 1) when the mod's code could reach the network, run a program, read files,
-// read or send prompts and answers, compact by itself, or poll; it also checks that the only
-// path that can send anything to Claude is the Compact button. Hits in comments, tests and docs
+// read or send prompts and answers, compact by itself, call $.command.run or poll;
+// the mod is strictly read-only. Hits in comments, tests and docs
 // are listed for a person to read, not failed. "FAIL" lines name the file and line.
 
 import fs from "node:fs";
@@ -55,6 +55,10 @@ const ZERO = [
   ["auto-compact names", /autoCompact|watchAuto|compactNow|autoCompactAt/i],
   ["percent threshold compact", /percent[^\n]*(>=|>)[^\n]*compact|compact[^\n]*(>=|>)[^\n]*percent/i],
   ["setInterval/setTimeout", /setInterval|setTimeout/],
+  // The mod never runs a command and never schedules a one-shot timer: both banned outright.
+  ["$.command.run (banned: the mod is strictly read-only)", /\$\.command\.run\(/],
+  ["$.clock.after (banned: no one-shot timers)", /\$\.clock\.after\(/],
+  ["removed compaction-trigger names", /compactPress|pressPending|busyNow/],
   // Code loading, and reaching $ by a computed name (which would hide a call from these rules).
   ["eval/new Function/dynamic import", /\beval\s*\(|new Function|import\s*\(/],
   ["$ by computed name / Reflect", /\$\s*(\?\.)?\s*\[|Reflect\./],
@@ -71,10 +75,9 @@ const SVG_NS_LINE = 'const SVG_NS = "http://www.w3.org/2000/svg";';
 
 // Calls that must appear exactly this many times on code lines.
 const EXACT = [
-  ["$.command.run(", /\$\.command\.run\(/g, 1],
-  ["compactPress", /compactPress/g, 2],
+  ["$.command.run(", /\$\.command\.run\(/g, 0],
   ["$.clock.every(", /\$\.clock\.every\(/g, 1],
-  ["$.clock.after(", /\$\.clock\.after\(/g, 1],
+  ["$.clock.after(", /\$\.clock\.after\(/g, 0],
   ["$.store.set(", /\$\.store\.set\(/g, 6],
 ];
 
@@ -194,7 +197,7 @@ ok("no forbidden pattern on a code line");
   ok(`pill-switch lines with a "context" key: ${CONTEXT_KEY_LINES.length}, each exactly once`);
 }
 
-// 2. The module: exact counts, and the one path to Claude.
+// 2. The module: exact counts (no command run, no one-shot timer).
 {
   const lines = read(MODULE);
   const code = lines.filter((l) => !isComment(l)).join("\n");
@@ -212,20 +215,6 @@ ok("no forbidden pattern on a code line");
     if (isComment(line)) return;
     for (const call of line.match(/\$\.ui\.invalidate\([^)]*\)/g) ?? []) if (call !== '$.ui.invalidate("ui.render")') fail(`${MODULE}:${i + 1} invalidate: ${call}`);
   });
-  // $.command.run sits inside compactPress, which only the Compact button's onPress references.
-  const runLine = lines.findIndex((l) => !isComment(l) && /\$\.command\.run\(/.test(l));
-  const defLine = lines.findIndex((l) => /^function compactPress\(/.test(l));
-  const defEnd = lines.findIndex((l, i) => i > defLine && /^}/.test(l));
-  if (!(defLine >= 0 && runLine > defLine && runLine < defEnd)) fail(`$.command.run is not inside compactPress (run ${runLine + 1}, def ${defLine + 1}-${defEnd + 1})`);
-  else ok(`$.command.run at line ${runLine + 1} is inside compactPress (${defLine + 1}-${defEnd + 1})`);
-  const refs = lines.map((l, i) => [l, i]).filter(([l]) => !isComment(l) && /compactPress/.test(l) && !/^function compactPress\(/.test(l));
-  for (const [l, i] of refs) {
-    if (!/onPress:\s*\(\)\s*=>\s*compactPress\(\$\)/.test(l)) fail(`compactPress referenced outside onPress at ${i + 1}: ${l.trim()}`);
-    else ok(`compactPress used only in the Compact button's onPress (line ${i + 1})`);
-  }
-  if (runLine >= 0 && !/\$\.command\.run\(\{\s*command:\s*"compact"\s*\}\)/.test(lines[runLine])) fail(`command.run is not exactly {command:"compact"}: ${lines[runLine].trim()}`);
-  else ok(`$.command.run({ command: "compact" }) only`);
-
   // No block comments: nothing can hide behind one; no template interpolation on a comment line
   // (inside a multi-line template, such a line would run).
   lines.forEach((line, i) => {
@@ -233,6 +222,20 @@ ok("no forbidden pattern on a code line");
     if (isComment(line) && line.includes("${")) fail(`${MODULE}:${i + 1} template interpolation on a comment line: ${line.trim().slice(0, 110)}`);
   });
   ok("no block comments; no interpolation on comment lines");
+
+  // $.command and $.clock: reached only as $.command.register( and $.clock.<now|every>( (no
+  // alias, no destructuring of $, no split line), so the two bans above cannot be walked around.
+  const commandUses = (code.match(/\$\.command\b/g) ?? []).length;
+  const commandRegs = (code.match(/\$\.command\.register\(/g) ?? []).length;
+  if (commandUses !== commandRegs) fail(`$.command is reached ${commandUses - commandRegs} time(s) other than as $.command.register( (alias or split line)`);
+  else ok(`$.command reached only as $.command.register( (${commandRegs} call)`);
+  const clockUses = (code.match(/\$\.clock\b/g) ?? []).length;
+  const clockCalls = (code.match(/\$\.clock\.(now|every)\(/g) ?? []).length;
+  if (clockUses !== clockCalls) fail(`$.clock is reached ${clockUses - clockCalls} time(s) other than as $.clock.<now|every>( (alias or split line)`);
+  else ok(`$.clock reached only as $.clock.<now|every>( (${clockCalls} calls)`);
+  const aliasing = code.split("\n").filter((l) => /=\s*\$\s*[;,)]|\}\s*=\s*\$\b/.test(l));
+  if (aliasing.length) fail(`$ is aliased or destructured: ${aliasing[0].trim().slice(0, 110)}`);
+  else ok("$ is never aliased or destructured");
 
   // The store: reached only as $.store.<get|set|keys|delete>( (no alias, no computed name, no
   // optional call, no line split), four keys, each write exactly as listed.

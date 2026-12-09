@@ -4,9 +4,9 @@
 // Token Usage Hub: a passive usage HUD above the Claude Code prompt.
 //   Collapsed (default), one row:
 //   ☀ 107k ▂▃▅ ↑6.3k │ ≈ $4.32 (+$0.84) │ 5h ━━╍─── 42% ↻14:30 │ 7d ━━━─── 31% ↻Sat │ cache 38 min │ 7 agents   ▲
-//   Expanded: a usage-stats card (Overview and Models tabs, All / 30d / 7d ranges, six tiles, a
+//   Expanded: a usage-stats card (Overview, Models and Bars tabs, All / 30d / 7d ranges, six tiles, a
 //   26-week heatmap, a book line, a models table), counted in the mod's own store from the
-//   figures Claude Code pushes, with a manual Compact button and the pill switches.
+//   figures Claude Code pushes, with the pill switches.
 //
 // NOTICE OF MODIFICATION (Apache License 2.0, section 4(b)):
 //   This file was modified by anirudhraj-sharma in 2026 from token-weather-usage.mjs v3.20.0
@@ -19,8 +19,10 @@
 //   fit, with a switch for every pill and two presets; live mid-turn context; cache-bust,
 //   heavy-turn and effort insights kept in memory; the expanded card replaced by usage stats
 //   kept in the mod's own store (six tiles, a 26-week heatmap, a book line, a models table);
-//   a manual Compact button; the /hud command; the engine's own prompt-cache figures read
-//   first; English by default; /clear and /resume handled.
+//   the pill switches in the card's Bars tab, flat tiles, hairline pill borders and slim
+//   segmented card controls (v1.3.0); no Compact button, nothing ever run; the /hud command;
+//   the engine's own prompt-cache figures read first; English by default; /clear and /resume
+//   handled.
 //
 // Attribution kept from the original file:
 // Weather, context and recent turns: adapted from the Token Weather example,
@@ -36,7 +38,7 @@
 //   Timur Muidinov's claude-usage-tile (https://github.com/lettimknow/claude-usage-tile, MIT),
 //   without copying its code; its figures come from the mod's store, never from a file.
 //
-// Collapse toggle, Compact deferral, card layout and bars of boxes: adapted from usage-quota by
+// Collapse toggle, card layout and bars of boxes: adapted from usage-quota by
 //   Anant Raghunath (anantraghunath/claude-code-usage-quota-mod at commit 5444bb3), MIT License,
 //   Copyright (c) 2026 Anant Raghunath. The full notice is in NOTICE.
 //
@@ -44,8 +46,8 @@
 // plugin's own store, a few environment variables (locale and prompt-cache switches), the clock,
 // and the band it draws. No network, no file reads, no programs, no reading of Claude's answers.
 // Every hook but the band's drawing and /hud only watches its event and passes it on unchanged.
-// The one call that can send anything to Claude runs the built-in compact command, and only the
-// Compact button's press reaches it.
+// Strictly read-only: this module never runs a command and never sends anything to Claude; a
+// compaction is only observed, never started (the cache hint names /compact for you to type).
 //
 // The engine reads on(...) and $.noun.method(...) from the source: they stay spelled out.
 
@@ -56,7 +58,7 @@ import { atom, read, update } from "claude-code";
 // Per session, kept through a hot reload; written only by a press or by /hud.
 const isExpanded = atom({ plugin: "token-usage-hub", key: "expanded" }, false);
 const isHidden = atom({ plugin: "token-usage-hub", key: "hidden" }, false);
-// The card's tab ("overview" or "models") and range ("all", "30" or "7" days): per session,
+// The card's tab ("overview", "models" or "bars") and range ("all", "30" or "7" days): per session,
 // written only by a press of the card's own buttons.
 const cardTab = atom({ plugin: "token-usage-hub", key: "tab" }, "overview");
 const cardRange = atom({ plugin: "token-usage-hub", key: "range" }, "all");
@@ -128,7 +130,7 @@ const TEXT = {
       missed: (share, cause, tokens, surcharge) =>
         `This message read only ${share} from the cache (${cause}): it wrote ${tokens} tokens again${surcharge ? `, ${surcharge} more than a message served by the cache` : ""}.`,
       compacted: "Compacted: the next message writes a new, smaller cache.",
-      coldCompact: (usd) => `Cache is cold — best moment to Compact before your next turn${usd ? ` (avoids ${usd} rewrite)` : ""}.`,
+      coldCompact: (usd) => `Cache is cold — good time to run /compact${usd ? ` (avoids ${usd} rewrite)` : ""}.`,
       busts: (n, usd, cause) => `Cache busts: ${n}${usd ? ` · ${usd} rewritten` : ""}${cause ? ` · last: ${cause}` : ""}`,
       heavy: (n, jump, usd) => [`⚠ Heavy turn: ${n} ${n === 1 ? "step" : "steps"}`, jump ? `+${jump}` : "", usd || ""].filter(Boolean).join(" · "),
       byEffort: (list) => `By effort: ${list}`,
@@ -179,11 +181,6 @@ const TEXT = {
       tokens: (i, o, r, w) => `in ${i} · out ${o} · cache read ${r} · cache write ${w}`,
       requests: (n) => (n === 1 ? "1 request" : `${n} requests`),
       effort: (e) => `effort ${e}`,
-      compact: "Compact",
-      compacting: "Compacting…",
-      compactWaits: "Compact · waits for Claude",
-      compactBusy: "Compact waits: Claude is still working.",
-      compactFailed: "Compact could not start. Type /compact yourself.",
       shown: "Usage HUD shown.",
       hidden: "Usage HUD hidden for this session. /hud shows it again.",
       expanded: "Usage HUD expanded.",
@@ -248,7 +245,7 @@ const TEXT = {
       missed: (share, cause, tokens, surcharge) =>
         `Ce message n'a lu que ${share} depuis le cache (${cause}) : il a réécrit ${tokens} tokens${surcharge ? `, ${surcharge} de plus qu'un message servi par le cache` : ""}.`,
       compacted: "Compacté : le prochain message écrira un cache neuf, plus petit.",
-      coldCompact: (usd) => `Le cache est froid : bon moment pour compacter avant le prochain tour${usd ? ` (évite une réécriture de ${usd})` : ""}.`,
+      coldCompact: (usd) => `Le cache est froid : bon moment pour lancer /compact${usd ? ` (évite une réécriture de ${usd})` : ""}.`,
       busts: (n, usd, cause) => `Caches perdus : ${n}${usd ? ` · ${usd} réécrits` : ""}${cause ? ` · dernier : ${cause}` : ""}`,
       heavy: (n, jump, usd) => [`⚠ Tour lourd : ${n} ${n === 1 ? "étape" : "étapes"}`, jump ? `+${jump}` : "", usd || ""].filter(Boolean).join(" · "),
       byEffort: (list) => `Par effort : ${list}`,
@@ -299,11 +296,6 @@ const TEXT = {
       tokens: (i, o, r, w) => `entrée ${i} · sortie ${o} · lu en cache ${r} · écrit en cache ${w}`,
       requests: (n) => (n === 1 ? "1 requête" : `${n} requêtes`),
       effort: (e) => `effort ${e}`,
-      compact: "Compacter",
-      compacting: "Compaction…",
-      compactWaits: "Compacter · attend la fin de Claude",
-      compactBusy: "Compacter attend : Claude travaille encore.",
-      compactFailed: "La compaction n'a pas pu démarrer. Tape /compact toi-même.",
       shown: "HUD d'usage affiché.",
       hidden: "HUD d'usage masqué pour cette session. /hud le réaffiche.",
       expanded: "HUD d'usage déplié.",
@@ -368,7 +360,7 @@ const TEXT = {
       missed: (share, cause, tokens, surcharge) =>
         `Это сообщение прочитало из кэша только ${share} (${cause}): ${tokens} токенов записаны заново${surcharge ? `, на ${surcharge} дороже, чем сообщение из кэша` : ""}.`,
       compacted: "Сжато: следующее сообщение запишет новый, меньший кэш.",
-      coldCompact: (usd) => `Кэш остыл — лучший момент для сжатия перед следующим ходом${usd ? ` (без перезаписи на ${usd})` : ""}.`,
+      coldCompact: (usd) => `Кэш остыл — самое время запустить /compact${usd ? ` (без перезаписи на ${usd})` : ""}.`,
       busts: (n, usd, cause) => `Сбросы кэша: ${n}${usd ? ` · перезаписано на ${usd}` : ""}${cause ? ` · последний: ${cause}` : ""}`,
       heavy: (n, jump, usd) => [`⚠ Тяжёлый ход: ${n} ${plural(n, "шаг", "шага", "шагов")}`, jump ? `+${jump}` : "", usd || ""].filter(Boolean).join(" · "),
       byEffort: (list) => `По усилию: ${list}`,
@@ -420,11 +412,6 @@ const TEXT = {
       tokens: (i, o, r, w) => `вход ${i} · выход ${o} · чтение кэша ${r} · запись кэша ${w}`,
       requests: (n) => `${n} ${plural(n, "запрос", "запроса", "запросов")}`,
       effort: (e) => `усилие ${e}`,
-      compact: "Сжать",
-      compacting: "Сжатие…",
-      compactWaits: "Сжать · ждёт окончания ответа",
-      compactBusy: "Сжатие ждёт: Claude ещё работает.",
-      compactFailed: "Не удалось начать сжатие. Введите /compact вручную.",
       shown: "Панель расхода показана.",
       hidden: "Панель расхода скрыта до конца сессии. /hud вернёт её.",
       expanded: "Панель расхода развёрнута.",
@@ -528,7 +515,8 @@ let D = DESK_TEXT.en;
 const BOOK_TOKENS = [38_000, 39_000, 61_000, 124_000, 268_000, 763_000];
 const STATS_TEXT = {
   en: {
-    tabs: { overview: "Overview", models: "Models" },
+    tabs: { overview: "Overview", models: "Models", bars: "Bars" },
+    presetsLabel: "Presets",
     ranges: { all: "All", 30: "30d", 7: "7d" },
     tiles: { tokens: "Total tokens", messages: "Messages", sessions: "Sessions", active: "Active days", peak: "Peak hour", favorite: "Favorite model" },
     group: (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ","),
@@ -541,10 +529,10 @@ const STATS_TEXT = {
     others: "Others",
     spent: (usd, saved) => `Total spent ${usd} · saved ${saved} by the prompt cache`,
     none: "Nothing counted in this range yet: counts start with this version.",
-    cold: "Cold cache: compact first",
   },
   fr: {
-    tabs: { overview: "Aperçu", models: "Modèles" },
+    tabs: { overview: "Aperçu", models: "Modèles", bars: "Pastilles" },
+    presetsLabel: "Préréglages",
     ranges: { all: "Tout", 30: "30 j", 7: "7 j" },
     tiles: { tokens: "Tokens au total", messages: "Messages", sessions: "Sessions", active: "Jours actifs", peak: "Heure de pointe", favorite: "Modèle favori" },
     group: (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " "),
@@ -557,10 +545,10 @@ const STATS_TEXT = {
     others: "Autres",
     spent: (usd, saved) => `Dépensé ${usd} · économisé ${saved} grâce au cache`,
     none: "Rien de compté sur cette période : le compte commence avec cette version.",
-    cold: "Cache froid : compacter d'abord",
   },
   ru: {
-    tabs: { overview: "Обзор", models: "Модели" },
+    tabs: { overview: "Обзор", models: "Модели", bars: "Плашки" },
+    presetsLabel: "Наборы",
     ranges: { all: "Всё", 30: "30 д", 7: "7 д" },
     tiles: { tokens: "Всего токенов", messages: "Сообщения", sessions: "Сессии", active: "Активные дни", peak: "Пиковый час", favorite: "Любимая модель" },
     group: (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " "),
@@ -573,7 +561,6 @@ const STATS_TEXT = {
     others: "Другие",
     spent: (usd, saved) => `Потрачено ${usd} · кэш сэкономил ${saved}`,
     none: "За этот период пока ничего: счёт начинается с этой версии.",
-    cold: "Кэш остыл: сначала сжать",
   },
 };
 let S = STATS_TEXT.en;
@@ -801,27 +788,10 @@ const BATCH_GAP = 30_000;
 const IDLE = 60_000;
 const STALLED = 10 * MINUTE;
 
-// ---------- Busy guard for the Compact button ----------
+// ---------- The last drawing ----------
 
-// True from a main-thread request until that turn completes.
-let mainTurnActive = false;
-let mainTurnAt = 0;
-// The last isWorking the band was drawn with.
-let lastIsWorking = false;
-// Compactions of the main conversation now running (any source).
-let compactsInFlight = 0;
-// A press of Compact waiting for its command to finish, and when it was made.
-let pressPending = false;
-let pressAt = 0;
-// True from the moment the compact command is handed to the engine until it returns: a queued
-// command can wait long, and no second press may join it.
-let runInFlight = false;
-// Bumped when a session ends: a press from before it does nothing after it.
-let pressGen = 0;
 // The clock at the last drawing.
 let lastNow = 0;
-const PRESS_STALE = 2 * MINUTE;
-const WORKING_HEAL = 10_000;
 
 // ---------- Display tick (cache countdown only) ----------
 
@@ -870,12 +840,6 @@ export function register(on, options) {
       limits = { at: 0, list: [] };
       week = [];
       noPlanHere = false;
-      mainTurnActive = false;
-      compactsInFlight = 0;
-      pressPending = false;
-      pressAt = 0;
-      runInFlight = false;
-      pressGen++;
       sessionDirty = false;
       cacheEnv = await cacheEnvOf($);
       turnsKey = TURNS_PREFIX + (await $.session.id());
@@ -907,13 +871,6 @@ export function register(on, options) {
     const result = await next(e);
     try {
       stopTick();
-      mainTurnActive = false;
-      compactsInFlight = 0;
-      pressPending = false;
-      pressAt = 0;
-      runInFlight = false;
-      pressGen++;
-      lastIsWorking = false;
       if (e.reason === "clear" || e.reason === "resume") {
         // The process goes on with another conversation: nothing is saved under the old key,
         // and the next event reads the new session's id.
@@ -981,8 +938,6 @@ export function register(on, options) {
     try {
       if (sessionDirty) await ensureSession($);
       at = await $.clock.now();
-      mainTurnActive = true;
-      mainTurnAt = at;
     } catch {}
     const result = yield* next(e);
     try {
@@ -1012,12 +967,7 @@ export function register(on, options) {
 
   // One context reading after each main turn; a subagent's end updates its line.
   on("turn.complete", async ($, e, next) => {
-    let result;
-    try {
-      result = await next(e);
-    } finally {
-      if (!e.agentId) mainTurnActive = false;
-    }
+    const result = await next(e);
     try {
       if (e.agentId) {
         if (waiting[e.agentId]) {
@@ -1076,26 +1026,11 @@ export function register(on, options) {
     return result;
   });
 
-  // A compaction of the main conversation, from any source. It is counted while it runs (the
-  // Compact button waits), and its result lowers the context at once. Never started here.
+  // A compaction of the main conversation, from any source: watched only, never started here.
+  // Its result lowers the context at once.
   on("session.compact", async ($, e, next) => {
     const main = !e.agentId && e.trigger !== "precompute";
-    if (main) {
-      compactsInFlight++;
-      try {
-        $.ui.invalidate("ui.render");
-      } catch {}
-    }
-    let result;
-    try {
-      result = await next(e);
-    } finally {
-      if (main) {
-        compactsInFlight = Math.max(0, compactsInFlight - 1);
-        pressPending = false;
-        pressAt = 0;
-      }
-    }
+    const result = await next(e);
     if (!main || !result || typeof result.skip === "string") {
       try {
         $.ui.invalidate("ui.render");
@@ -1759,7 +1694,7 @@ function bookLine(tokens, now) {
 }
 
 // The heatmap's 26 weeks: one column a week, Sunday on top, the last column this week; each
-// day a level from 0 (none) to 4, by its tokens against the busiest day's (-1: not yet come).
+// day a level from 0 (none) to 4 by its rank among the active days (-1: not yet come).
 // Each cell's day comes from the calendar, so a daylight-saving change never shifts a day.
 function heatLevels(perDay, now) {
   const today = new Date(now).getDay();
@@ -1776,7 +1711,22 @@ function heatLevels(perDay, now) {
     }
     grid.push(col);
   }
-  return grid.map((col) => col.map((t) => (t < 0 ? -1 : t === 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((t / top) * 4))))));
+  // By rank: each quarter of the active days, from the quietest, is one step up, so one huge day
+  // never leaves the rest in the palest blue. Never below the square root of its share of the
+  // busiest day, so a lone active day, or the busiest, is the strongest blue.
+  const active = grid.flat().filter((t) => t > 0).sort((a, b) => a - b);
+  const below = (t) => {
+    let lo = 0;
+    let hi = active.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (active[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const level = (t) => Math.min(4, Math.max(1 + Math.floor((below(t) / active.length) * 4), Math.ceil(Math.sqrt(t / top) * 4)));
+  return grid.map((col) => col.map((t) => (t < 0 ? -1 : t === 0 ? 0 : level(t))));
 }
 
 // ---------- Limits: shared reading ----------
@@ -2362,61 +2312,6 @@ async function onTick($, gen) {
   syncTick($, now);
 }
 
-// ---------- Compact ----------
-
-function busyNow() {
-  return lastIsWorking || mainTurnActive || compactsInFlight > 0;
-}
-
-// The only path in this module that can send anything to Claude: it runs the built-in compact
-// command, as if typed, and only the Compact button's press calls it. The engine runs the
-// command once the session is idle, so it never interrupts a reply.
-function compactPress($) {
-  if (pressPending || runInFlight || busyNow()) {
-    try {
-      $.ui.toast(T.hud.compactBusy);
-    } catch {}
-    return;
-  }
-  pressPending = true;
-  pressAt = lastNow;
-  const gen = ++pressGen;
-  try {
-    $.ui.invalidate("ui.render");
-  } catch {}
-  try {
-    // Compacting takes longer than a press may run, so a timer starts it.
-    $.clock.after(0, async () => {
-      try {
-        // The session ended before the timer fired: the press goes with it.
-        if (gen !== pressGen) return;
-        pressAt = await $.clock.now();
-        runInFlight = true;
-        await $.command.run({ command: "compact" });
-      } catch {
-        try {
-          $.ui.toast(T.hud.compactFailed);
-        } catch {}
-      } finally {
-        if (gen === pressGen) {
-          runInFlight = false;
-          pressPending = false;
-          pressAt = 0;
-          try {
-            $.ui.invalidate("ui.render");
-          } catch {}
-        }
-      }
-    });
-  } catch {
-    pressPending = false;
-    pressAt = 0;
-    try {
-      $.ui.toast(T.hud.compactFailed);
-    } catch {}
-  }
-}
-
 // ---------- Agents ----------
 
 // A label from the agent list, made safe to draw: no control or direction marks, one line, cut.
@@ -2863,21 +2758,23 @@ function rowRuns(now, room) {
   return runs;
 }
 
+// What a press of the ▲ / ▼ does: from the state, not the drawing's value.
+async function togglePress($) {
+  const open = !((await read($, isExpanded)) === true);
+  if (open) {
+    await adoptShared($);
+    await loadStats($, false);
+  }
+  await update($, isExpanded, () => open);
+}
+
 function toggleButton(Button, $, expanded) {
   return Button({
     key: "toggle",
     label: expanded ? "▼" : "▲",
     plain: true,
     dimColor: true,
-    onPress: async () => {
-      // From the state, not this drawing's value.
-      const open = !((await read($, isExpanded)) === true);
-      if (open) {
-        await adoptShared($);
-        await loadStats($, false);
-      }
-      await update($, isExpanded, () => open);
-    },
+    onPress: () => togglePress($),
   });
 }
 
@@ -2893,56 +2790,111 @@ function drawRow({ Box, Text, Button }, $, columns, now) {
   });
 }
 
-// The card's switches for the band's pills: "Visible bars: ✓ Context · ✓ 5h · ✓ 7d · ✓ Cache · ✓ Cost ·
-// ✓ Saved · ✓ Models │ Desktop lean · All". The terminal row has no Saved part: its card offers six.
-// A press flips its pill at once, on every surface, and keeps the choice for the next sessions.
-function pillToggles(el, $, names) {
+// The card's controls, slim and tightly grouped. In the desktop app each is a plain card button:
+// its own inner Box (a soft fill, sometimes a hairline) is all that is drawn, so a hover shows
+// no second box. In the terminal it is a plain button with no brackets: bold when on, dim when
+// off. ✓ marks the pills on, so the state never rests on colour alone. The terminal's row has
+// no Saved part: its Bars tab offers six. A press flips its pill at once, on every surface, and
+// keeps the choice for the next sessions.
+const SEG = {
+  // The track behind a group of segments, the active segment, and the pointer over an idle one.
+  track: "rgba(128,128,128,0.08)",
+  active: "rgba(128,128,128,0.18)",
+  hover: "rgba(128,128,128,0.12)",
+  none: "rgba(128,128,128,0.0)",
+  // A chip on: a soft blue fill and edge. One off: no fill and a faint edge. A preset: quiet.
+  on: ["rgba(59,130,246,0.14)", "rgba(59,130,246,0.38)"],
+  off: ["rgba(128,128,128,0.0)", "rgba(128,128,128,0.22)"],
+  quiet: ["rgba(128,128,128,0.08)", "rgba(128,128,128,0.15)"],
+};
+
+// One control. look: { fill, line, bold, dim }; a line draws a hairline on the card's own Box.
+function seg(el, desk, key, label, look, onPress) {
   const { Box, Text, Button } = el;
-  const children = [Text({ key: "pillsl", dimColor: true, children: T.hud.visible })];
-  names.forEach((name, i) => {
-    if (i > 0) children.push(Text({ key: `pills${i}`, dimColor: true, children: "·" }));
-    children.push(
-      Button({
-        key: `pill-${name}`,
-        label: `${shownPills[name] ? "✓" : "○"} ${T.hud.pillNames[name]}`,
-        plain: true,
-        dimColor: !shownPills[name],
-        onPress: async () => {
-          if ((await togglePill($, name)) === null) {
-            try {
-              $.ui.toast(T.hud.lastPill);
-            } catch {}
-          }
-        },
-      }),
-    );
+  if (!desk) {
+    if (look.bold) return Button({ key, label, plain: true, onPress, children: [Text({ bold: true, children: label })] });
+    return Button({ key, label, plain: true, ...(look.dim ? { dimColor: true } : {}), onPress });
+  }
+  const text = Text({ key: `${key}-t`, ...(look.bold ? { weight: "semibold" } : {}), ...(look.dim ? { dimColor: true, hover: { dimColor: false } } : {}), children: label });
+  const card = Box({
+    key: `${key}-seg`,
+    flexShrink: 0,
+    paddingX: "xs",
+    paddingY: 0,
+    backgroundColor: look.fill,
+    ...(look.line ? { borderStyle: "round", borderColor: look.line } : {}),
+    ...(look.dim ? { hover: { backgroundColor: SEG.hover } } : {}),
+    children: [text],
+  });
+  return Button({ key, label, plain: true, onPress, children: [card] });
+}
+
+// A tight track around a group of segments: a soft surface in the desktop app, a spaced row in
+// the terminal.
+function track(el, desk, key, children) {
+  const { Box } = el;
+  return Box({
+    key,
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 0,
+    columnGap: desk ? 0 : 1,
+    ...(desk ? { paddingX: "xs", backgroundColor: SEG.track } : {}),
+    children,
+  });
+}
+
+function barsBody(el, $, names, desk) {
+  const { Box, Text } = el;
+  const pills = names.map((name) => {
+    const on = shownPills[name] === true;
+    return seg(el, desk, `pill-${name}`, `${on ? "✓ " : ""}${T.hud.pillNames[name]}`, { fill: on ? SEG.on[0] : SEG.off[0], line: on ? SEG.on[1] : SEG.off[1], dim: !on }, async () => {
+      if ((await togglePill($, name)) === null) {
+        try {
+          $.ui.toast(T.hud.lastPill);
+        } catch {}
+      }
+    });
   });
   // Two presets: the lean desktop bar (one row, nothing the app already shows) and every pill.
-  children.push(Text({ key: "pillsp", dimColor: true, children: "│" }));
-  for (const preset of ["lean", "all"]) {
-    children.push(Button({ key: `preset-${preset}`, label: T.hud.presets[preset], plain: true, dimColor: true, onPress: () => presetPills($, preset) }));
-  }
-  return Box({ key: "pills", flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 1, children });
+  const presets = ["lean", "all"].map((preset) => seg(el, desk, `preset-${preset}`, T.hud.presets[preset], { fill: SEG.quiet[0], line: SEG.quiet[1] }, () => presetPills($, preset)));
+  const row = (key, children) => Box({ key, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: desk ? "xs" : 1, children });
+  return Box({
+    key: "bars",
+    flexDirection: "column",
+    gap: desk ? "xs" : 0,
+    children: [
+      Text({ key: "barsl", dimColor: true, ...(desk ? { size: "caption" } : {}), children: T.hud.visible }),
+      row("pills", pills),
+      Text({ key: "presetsl", dimColor: true, ...(desk ? { size: "caption" } : {}), children: S.presetsLabel }),
+      row("presets", presets),
+    ],
+  });
 }
 
 // ---------- The expanded card: usage stats ----------
 //
-// The same card on every surface: a header with the Overview and Models tabs, the All, 30d and
-// 7d ranges, Compact and the ▼; six tiles and the 26-week heatmap, or the models table; the
+// The same card on every surface: a header with the Overview, Models and Bars tabs and the All,
+// 30d and 7d ranges beside the ▼; six tiles and the 26-week heatmap, or the models table; the
 // book line; the Visible bars switches. Every figure comes from the stats this mod keeps.
 
-// The header: tabs on the left; ranges, Compact (with the cold-cache hint) and the ▼ on the right.
-function cardHeader(el, $, props, now, tab, range) {
+// The header: the tabs in one track on the left; the ranges in another, with the ▼, on the
+// right. The active tab and range sit on a soft raised segment.
+function cardHeader(el, $, tab, range, desk) {
   const { Box, Text, Button } = el;
-  const tabs = ["overview", "models"].map((t) => Button({ key: `tab-${t}`, label: S.tabs[t], plain: true, dimColor: tab !== t, onPress: () => update($, cardTab, () => t) }));
-  const right = ["all", "30", "7"].map((r) => Button({ key: `range-${r}`, label: S.ranges[r], plain: true, dimColor: range !== r, onPress: () => update($, cardRange, () => r) }));
-  const control = currentReading() ? compactControl(el, $, props) : null;
-  if (control) {
-    right.push(Text({ key: "sepc", dimColor: true, children: "│" }));
-    if (coldNudge(cacheInfo(now))) right.push(Text({ key: "cold", dimColor: true, wrap: "truncate-end", children: S.cold }));
-    right.push(control);
-  }
-  right.push(Text({ key: "sept", dimColor: true, children: "│" }), toggleButton(Button, $, true));
+  const pick = (key, label, active, onPress) => seg(el, desk, key, label, { fill: active ? SEG.active : SEG.none, bold: active, dim: !active }, onPress);
+  const tabs = ["overview", "models", "bars"].map((t) => pick(`tab-${t}`, S.tabs[t], tab === t, () => update($, cardTab, () => t)));
+  const ranges = ["all", "30", "7"].map((r) => pick(`range-${r}`, S.ranges[r], range === r, () => update($, cardRange, () => r)));
+  // The ▼ is a card button of its own in the desktop app, so it too draws no native frame.
+  const fold = desk
+    ? Button({
+        key: "toggle",
+        label: "▼",
+        plain: true,
+        onPress: () => togglePress($),
+        children: [Box({ key: "toggle-seg", flexShrink: 0, paddingX: "xs", paddingY: 0, hover: { backgroundColor: SEG.hover }, children: [Text({ key: "toggle-t", dimColor: true, hover: { dimColor: false }, children: "▼" })] })],
+      })
+    : toggleButton(Button, $, true);
   return Box({
     key: "head",
     flexDirection: "row",
@@ -2950,18 +2902,10 @@ function cardHeader(el, $, props, now, tab, range) {
     justifyContent: "space-between",
     columnGap: 2,
     children: [
-      Box({ key: "tabs", flexDirection: "row", alignItems: "center", columnGap: 1, flexShrink: 0, children: tabs }),
-      Box({ key: "ranges", flexDirection: "row", alignItems: "center", columnGap: 1, flexShrink: 1, children: right }),
+      track(el, desk, "tabs-track", tabs),
+      Box({ key: "ranges", flexDirection: "row", alignItems: "center", columnGap: desk ? "xs" : 1, flexShrink: 0, children: [track(el, desk, "range-track", ranges), fold] }),
     ],
   });
-}
-
-function compactControl(el, $, props) {
-  const { Text, Button } = el;
-  if (props.view?.agentId) return null;
-  if (pressPending || runInFlight) return Text({ key: "compact", dimColor: true, children: T.hud.compacting });
-  if (busyNow()) return Text({ key: "compact", dimColor: true, children: T.hud.compactWaits });
-  return Button({ key: "compact", label: T.hud.compact, onPress: () => compactPress($) });
 }
 
 // The six tiles: [key, label, value].
@@ -3033,11 +2977,12 @@ function heatRows(el, levels, wide) {
   return rows;
 }
 
-function drawCard(el, $, props, columns, now, tab, range) {
+function drawCard(el, $, columns, now, tab, range) {
   const { Box, Text } = el;
   const v = statsView(range, now);
-  const rows = [cardHeader(el, $, props, now, tab, range)];
+  const rows = [cardHeader(el, $, tab, range, false)];
   if (tab === "models") rows.push(modelsBody(el, v));
+  else if (tab === "bars") rows.push(barsBody(el, $, ["context", "fiveHour", "sevenDay", "cache", "cost", "models"], false));
   else {
     const tiles = statTiles(v).map(([key, label, value]) =>
       Box({ key: `tile-${key}`, flexDirection: "column", width: "33%", flexShrink: 1, children: [Text({ dimColor: true, wrap: "truncate-end", children: label }), Text({ bold: true, wrap: "truncate-end", children: value })] }),
@@ -3047,7 +2992,6 @@ function drawCard(el, $, props, columns, now, tab, range) {
     const book = bookLine(v.tokens, now);
     if (book) rows.push(Text({ key: "book", dimColor: true, wrap: "truncate-end", children: book }));
   }
-  rows.push(pillToggles(el, $, ["context", "fiveHour", "sevenDay", "cache", "cost", "models"]));
   return Box({ flexDirection: "column", borderStyle: "round", borderColor: "subtle", paddingX: 1, children: rows });
 }
 
@@ -3086,8 +3030,8 @@ const TINTS = {
   none: ["rgba(127,127,127,0.08)", "rgba(127,127,127,0.30)"],
 };
 // Small outlined icons, each in its pill's colour; the alt text is required.
-const ICON_SIZE = 16;
-const SMALL_ICON = 14;
+const ICON_SIZE = 14;
+const SMALL_ICON = 13;
 const ICONS = {
   // A sun on the horizon: what a day may use.
   day: (c) =>
@@ -3115,8 +3059,8 @@ const ICONS = {
 // Icon colours: deeper than the pill's tint, readable on light and dark backgrounds.
 const ICON_COLORS = { five_hour: "#37925d", seven_day: "#926ad3", spend_limit: "#a57b26", calm: "#188cab", fast: "#b07920", alert: "#d84e4e", none: "#808080", cost: "#a57b26", agents: "#c75885", saved: "#0e9171" };
 const LIMIT_ICONS = { five_hour: "gauge", seven_day: "calendar", spend_limit: "coin" };
-// Weather icons, filled, 15 px; "Compact soon" redraws the zigzag with a thick stroke.
-const WEATHER_SIZE = 15;
+// Weather icons, filled, 14 px; "Compact soon" redraws the zigzag with a thick stroke.
+const WEATHER_SIZE = 14;
 const WEATHER_ICONS = {
   clear: (c) =>
     `<circle cx="12" cy="12" r="4.5" fill="${c}"/><path fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>`,
@@ -3132,7 +3076,7 @@ const SPARK = { height: 14, bar: 5.5, gap: 2 };
 const PAST_BAR = "rgba(127,127,127,0.9)";
 // Hover cards: above the band, in the app theme's own background and outline colours.
 const HOVER = { back: "background", line: "subtle" };
-const DESK_SEP = "│";
+const DESK_SEP = "·";
 
 function svgDoc(width, height, body, viewBox = `0 0 ${width} ${height}`) {
   return `<svg xmlns="${SVG_NS}" width="${width}" height="${height}" viewBox="${viewBox}">${body}</svg>`;
@@ -3222,9 +3166,11 @@ function hoverCard(Box, Text, tip) {
   });
 }
 
-// A tight frame: a tint and an outline, little padding, so more pills fit on one line.
+// A pill's frame: its tint, with a hairline border (the tint at low opacity) while all is well;
+// amber and red pills keep their full border.
 function frame(tint) {
-  return { paddingX: "xs", paddingY: 0, borderStyle: "round", borderColor: tint[1], backgroundColor: tint[0] };
+  const loud = tint === TINTS.fast || tint === TINTS.alert;
+  return { paddingX: "xs", paddingY: 0, borderStyle: "round", borderColor: loud ? tint[1] : tint[1].replace(/,\s*[\d.]+\)$/, ",0.16)"), backgroundColor: tint[0] };
 }
 
 // ---------- Fitting the band to its width ----------
@@ -3789,11 +3735,13 @@ function hubPill({ Text, Svg }) {
   return b;
 }
 
-// The heatmap's picture: rounded squares on a five-step blue ramp. An image cannot read the
-// theme, so the empty step is a translucent grey and the blues are mid tones that read on light
-// and dark backgrounds alike.
-const HEAT = { cell: 8, gap: 2, round: 2, empty: "rgba(127,127,127,0.2)", ramp: ["rgba(59,130,246,0.32)", "rgba(59,130,246,0.55)", "rgba(59,130,246,0.8)", "rgb(59,130,246)"] };
-const TILE_BACK = "rgba(128,128,128,0.1)";
+// The heatmap's picture: rounded squares, an empty step in translucent grey and four solid blues
+// that each keep 3:1 contrast on the app's dark and light backgrounds (an image cannot read the
+// theme), from a muted slate to a vivid blue. Seven rows of 9 px squares 2 px apart: 75 px, the
+// height of the two rows of tiles beside it.
+const HEAT = { cell: 9, gap: 2, round: 2, empty: "rgba(128,128,128,0.14)", ramp: ["#547196", "#427ac3", "#3581e3", "#2e87fb"] };
+// The tiles: a flat translucent surface with a hairline edge.
+const TILE = { back: "rgba(128,128,128,0.08)", line: "rgba(128,128,128,0.15)" };
 
 function heatSvg(levels) {
   const step = HEAT.cell + HEAT.gap;
@@ -3808,14 +3756,15 @@ function heatSvg(levels) {
   return { source: svgDoc(width, height, body), width, height };
 }
 
-// The expanded card in the desktop app: the header, then six rounded tiles with the heatmap
-// beside them (below them when narrow), or the models table; the book line; the switches. Kept
-// short, so the Visible bars row is never pushed out of view.
-function drawDeskCard(el, $, props, columns, now, tab, range) {
+// The expanded card in the desktop app: the header, then six flat tiles with the heatmap beside
+// them (below them when narrow), the models table, or the Bars tab's switches. The app frames
+// the band already, so the card draws no border of its own.
+function drawDeskCard(el, $, columns, now, tab, range) {
   const { Box, Text, Svg } = el;
   const v = statsView(range, now);
-  const sections = [cardHeader(el, $, props, now, tab, range)];
+  const sections = [cardHeader(el, $, tab, range, true)];
   if (tab === "models") sections.push(modelsBody(el, v));
+  else if (tab === "bars") sections.push(barsBody(el, $, PILL_NAMES, true));
   else {
     const tile = ([key, label, value]) =>
       Box({
@@ -3824,9 +3773,10 @@ function drawDeskCard(el, $, props, columns, now, tab, range) {
         width: "33%",
         flexShrink: 1,
         borderStyle: "round",
-        borderColor: "subtle",
-        backgroundColor: TILE_BACK,
+        borderColor: TILE.line,
+        backgroundColor: TILE.back,
         paddingX: 1,
+        paddingY: 0,
         children: [Text({ size: "caption", dimColor: true, wrap: "truncate-end", children: label }), Text({ weight: "semibold", tabular: true, wrap: "truncate-end", children: value })],
       });
     const tiles = statTiles(v).map(tile);
@@ -3848,7 +3798,7 @@ function drawDeskCard(el, $, props, columns, now, tab, range) {
         flexDirection: "row",
         flexWrap: "wrap",
         alignItems: "center",
-        columnGap: "md",
+        columnGap: "sm",
         rowGap: "sm",
         children: [grid, Box({ key: "heatbox", flexShrink: 0, children: [Svg({ key: "heat", source: heat.source, alt: S.heatAlt(activeDays), width: heat.width, height: heat.height })] })],
       }),
@@ -3856,8 +3806,7 @@ function drawDeskCard(el, $, props, columns, now, tab, range) {
     const book = bookLine(v.tokens, now);
     if (book) sections.push(Text({ key: "book", size: "footnote", dimColor: true, wrap: "truncate-end", children: book }));
   }
-  sections.push(pillToggles(el, $, PILL_NAMES));
-  return Box({ flexDirection: "column", borderStyle: "round", borderColor: "subtle", paddingX: 2, paddingY: "sm", gap: "sm", children: sections });
+  return Box({ flexDirection: "column", paddingX: 1, paddingY: "xs", gap: "sm", children: sections });
 }
 
 // ---------- The band ----------
@@ -3889,16 +3838,6 @@ async function renderBand($, e, next) {
   shownPills = prefsOf(await read($, pillsShown));
   const now = await $.clock.now();
   lastNow = now;
-  // Busy guard inputs: the engine's working flag, healed flags, a stale press.
-  if (typeof props.isWorking === "boolean") {
-    lastIsWorking = props.isWorking;
-    if (!props.isWorking && mainTurnActive && now - mainTurnAt > WORKING_HEAL) mainTurnActive = false;
-  } else lastIsWorking = mainTurnActive;
-  // A press whose timer never started its command; one handed to the engine waits for it.
-  if (pressPending && !runInFlight && pressAt > 0 && now - pressAt > PRESS_STALE) {
-    pressPending = false;
-    pressAt = 0;
-  }
   if (!currentReading() && shownLimits(now).length === 0) {
     noteShown($, surface, false);
     return next(e);
@@ -3911,10 +3850,11 @@ async function renderBand($, e, next) {
   const expanded = (await read($, isExpanded)) === true;
   const desktop = surface === "desktop" && typeof el.Svg === "function";
   if (!expanded) return desktop ? drawPills(el, $, columns, now) : drawRow(el, $, columns, now);
-  const tab = (await read($, cardTab)) === "models" ? "models" : "overview";
+  const kept = await read($, cardTab);
+  const tab = kept === "models" || kept === "bars" ? kept : "overview";
   const stored = await read($, cardRange);
   const range = stored === "30" || stored === "7" ? stored : "all";
-  return desktop ? drawDeskCard(el, $, props, columns, now, tab, range) : drawCard(el, $, props, columns, now, tab, range);
+  return desktop ? drawDeskCard(el, $, columns, now, tab, range) : drawCard(el, $, columns, now, tab, range);
 }
 
 // Drawn when the band's own drawing failed (an older build refusing a prop, say): one plain

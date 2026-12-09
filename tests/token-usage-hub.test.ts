@@ -40,8 +40,6 @@ type World = {
   prefs: string[];
   // While set, the engine's step and compaction wait for it: a turn or a compaction held open.
   gate: Promise<void> | null;
-  // While set, the engine holds a /compact the mod ran: a command queued behind a long turn.
-  runGate: Promise<void> | null;
   deletes: string[];
   usage: any;
   model: string;
@@ -62,7 +60,6 @@ function world(on: any, options: { env?: Record<string, string>; store?: Record<
     writes: {},
     prefs: [],
     gate: null,
-    runGate: null,
     deletes: [],
     usage: options.usage ?? { startedAt: NOW, context: CONTEXT, rateLimits: LIMITS, cost: { usd: 4.32 } },
     model: "claude-opus-5-5",
@@ -115,7 +112,6 @@ function world(on: any, options: { env?: Record<string, string>; store?: Record<
   });
   on("command.run", async (_$: any, e: any) => {
     w.ran.push(e.command);
-    if (w.runGate) await w.runGate;
     return { text: "" };
   });
   return w;
@@ -148,6 +144,18 @@ async function band($: any, surface: "terminal" | "desktop", props: Record<strin
 async function hud($: any, args = "") {
   return $.command.run({ command: "hud", args });
 }
+
+// The expanded card, on its Bars tab (the tab is kept for the session).
+async function barsTab($: any, surface: "terminal" | "desktop", props: Record<string, unknown> = {}) {
+  await hud($, "expand");
+  const first = await band($, surface, props);
+  await first.press({ key: "tab-bars" });
+  await first.unmount();
+  return band($, surface, props);
+}
+
+// The word inside a desktop control's card Box.
+const segText = async (ui: any, key: string) => ((await ui.find({ type: "Box", key: `${key}-seg` })) as any)?.children?.[0];
 
 const texts = async (ui: any) => ((await ui.findAll({ type: "Text" })) as any[]).map((t) => t.text).join("\n");
 
@@ -198,9 +206,16 @@ for (const surface of SURFACES) {
     const ui = await band($, surface);
     await ui.press({ key: "toggle" });
     const all = await texts(ui);
-    for (const word of ["Total tokens", "Messages", "Sessions", "Active days", "Peak hour", "Favorite model", "Visible bars:"]) expect(all).toContain(word);
+    for (const word of ["Total tokens", "Messages", "Sessions", "Active days", "Peak hour", "Favorite model"]) expect(all).toContain(word);
+    // The switches live in the Bars tab now: none under the stats.
+    expect(all).not.toContain("Visible bars:");
+    expect(await ui.find({ type: "Button", key: "pill-cost" })).toBeUndefined();
     const labels = ((await ui.findAll({ type: "Button" })) as any[]).map((b) => b.props.label);
-    for (const word of ["Overview", "Models", "All", "30d", "7d", "Compact"]) expect(labels).toContain(word);
+    for (const word of ["Overview", "Models", "Bars", "All", "30d", "7d"]) expect(labels).toContain(word);
+    expect(labels).not.toContain("Compact");
+    expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
+    expect(await ui.find({ type: "Box", key: "compact-chip" })).toBeUndefined();
+    expect(await texts(ui)).not.toMatch(/Compact/);
     expect((await ui.find({ type: "Button", key: "toggle" }))?.props.label).toBe("▼");
     // Words take theme colours on every surface; boxes too, but for the desktop app's pill
     // frames, which take translucent tints that read on any background.
@@ -277,12 +292,12 @@ test("desktop band: every pill drawn as pictures, with its hover card and the �
   expect(all).toContain("112k");
   expect(all).toContain("▲ +5.3k");
   // Cache: the hit share and the time left; at 120 columns this session's words fit in full.
-  expect(await pillAt(ui, "cache")).toBe("cache 98% │ 1h00");
+  expect(await pillAt(ui, "cache")).toBe("cache 98% · 1h00");
   // Cost: the session's total and the last prompt's share of it.
   expect(all).toContain("≈ $4.50");
   expect(all).toContain("+$0.18");
   // The countdown ticks while the cache is warm: time left and clock time.
-  expect(await pillAt(ui, "gauge-five_hour")).toMatch(/^5h 32% │ \dh\d\d → \d\d:\d\d$/);
+  expect(await pillAt(ui, "gauge-five_hour")).toMatch(/^5h 32% · \dh\d\d → \d\d:\d\d$/);
   // Hover cards carry the detail; while the countdown ticks, the time left too.
   expect(all).toMatch(/Resets at \d\d:\d\d \(\dh\d\d\)/);
   expect(all).toContain("read from cache: last 98%");
@@ -346,8 +361,8 @@ test("desktop band, 200 columns: three pills on top, four below, every one in fu
   const ui = await band($, "desktop", { bodyColumns: 200 });
   expect(await rowsOf(ui)).toEqual([TOP, BOTTOM]);
   expect(await pillAt(ui, "gauge-five_hour")).toMatch(/\dh\d\d → \d\d:\d\d/);
-  expect(await pillAt(ui, "cache")).toMatch(/^cache 98% │ 1h00$/);
-  expect(await pillAt(ui, "cost")).toBe("≈ $4.50 │ +$0.18");
+  expect(await pillAt(ui, "cache")).toMatch(/^cache 98% · 1h00$/);
+  expect(await pillAt(ui, "cost")).toBe("≈ $4.50 · +$0.18");
   expect(await pillAt(ui, "saved")).toMatch(/^Saved ≈ \$0\.\d\d$/);
   expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high");
   expect(await pillAt(ui, "context")).toContain("▲ +5.3k");
@@ -369,13 +384,13 @@ test("desktop band, 100 columns: the usual words on two lines, the room left ove
   await busyTeam($, w);
   const ui = await band($, "desktop", { bodyColumns: 100 });
   expect(await rowsOf(ui)).toEqual([TOP, BOTTOM]);
-  expect(await pillAt(ui, "gauge-five_hour")).toMatch(/^5h 32% │ \dh\d\d → \d\d:\d\d$/);
-  expect(await pillAt(ui, "gauge-seven_day")).toMatch(/^7d 59% │ ⚠ (Sun|Mon|Tue|Wed|Thu|Fri|Sat)$/);
+  expect(await pillAt(ui, "gauge-five_hour")).toMatch(/^5h 32% · \dh\d\d → \d\d:\d\d$/);
+  expect(await pillAt(ui, "gauge-seven_day")).toMatch(/^7d 59% · ⚠ (Sun|Mon|Tue|Wed|Thu|Fri|Sat)$/);
   expect(await pillAt(ui, "context")).not.toContain("+5.3k");
-  expect(await pillAt(ui, "cache")).toBe("98% │ 1h00");
-  expect(await pillAt(ui, "cost")).toBe("≈ $4.5 │ +$0.18");
+  expect(await pillAt(ui, "cache")).toBe("98% · 1h00");
+  expect(await pillAt(ui, "cost")).toBe("≈ $4.5 · +$0.18");
   expect(await pillAt(ui, "saved")).toMatch(/^Saved ≈ \$0\.\d\d$/);
-  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high │ 1");
+  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high · 1");
   // Both gauges as long as each other, though the 5-hour pill has richer words.
   const gauges = ((await pictures(ui)) as any[]).filter((s) => /^(5h|7d): /.test(s.props.alt)).map((s) => s.props.width);
   expect(gauges).toEqual([44, 44]);
@@ -391,9 +406,9 @@ test("desktop band, 120 columns: each line takes richer words on its own", async
   // The top line fits in full; the bottom one, with the subagent's words, all but its last step.
   expect(await pillAt(ui, "context")).toContain("▲ +5.3k");
   expect(await pillAt(ui, "gauge-five_hour")).toMatch(/→ \d\d:\d\d$/);
-  expect(await pillAt(ui, "cache")).toBe("cache 98% │ 1h00");
-  expect(await pillAt(ui, "cost")).toBe("≈ $4.50 │ +$0.18");
-  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high │ 1");
+  expect(await pillAt(ui, "cache")).toBe("cache 98% · 1h00");
+  expect(await pillAt(ui, "cost")).toBe("≈ $4.50 · +$0.18");
+  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high · 1");
   await ui.unmount();
 });
 
@@ -404,8 +419,8 @@ test("desktop band, 72 and 60 columns: the same two lines in fewer words, full d
   // Tighter: no labels, no ≈, the run-out day in one word.
   let ui = await band($, "desktop", { bodyColumns: 72 });
   expect(await rowsOf(ui)).toEqual([TOP, BOTTOM]);
-  expect(await pillAt(ui, "gauge-five_hour")).toBe("32% │ 2h54");
-  expect(await pillAt(ui, "gauge-seven_day")).toMatch(/^59% │ ⚠ (Sun|Mon|Tue|Wed|Thu|Fri|Sat)$/);
+  expect(await pillAt(ui, "gauge-five_hour")).toBe("32% · 2h54");
+  expect(await pillAt(ui, "gauge-seven_day")).toMatch(/^59% · ⚠ (Sun|Mon|Tue|Wed|Thu|Fri|Sat)$/);
   expect(((await pictures(ui)) as any[]).find((s) => s.props.alt === "5h: 32% used")?.props.width).toBe(36);
   await ui.unmount();
   // Barest: the numbers alone, still two lines, every pill kept.
@@ -438,16 +453,18 @@ test("desktop card: the 26-week heatmap keeps its size at every width, beside th
   for (const columns of [60, 90, 130]) {
     const ui = await band($, "desktop", { bodyColumns: columns });
     const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
-    expect(heat?.props.width).toBe(258);
-    expect(heat?.props.height).toBe(68);
+    // 26 columns of 9 px squares 2 px apart; 7 rows: 75 px, the two rows of tiles' height.
+    expect(heat?.props.width).toBe(284);
+    expect(heat?.props.height).toBe(75);
     expect(heat.props.source).toContain('rx="2"');
     // One active day today, in the strongest blue; the empty days in translucent grey.
     expect(heat.props.alt).toBe("Activity over the last 26 weeks: 1 active days");
-    expect(heat.props.source).toContain('fill="rgb(59,130,246)"');
-    expect(heat.props.source).toContain('fill="rgba(127,127,127,0.2)"');
+    expect(heat.props.source).toContain('fill="#2e87fb"');
+    expect(heat.props.source).toContain('fill="rgba(128,128,128,0.14)"');
     // The tiles and the heatmap share a row that wraps: the heatmap goes below when narrow.
     expect((await ui.find({ type: "Box", key: "overview" }))?.props).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
-    expect(await ui.find({ type: "Box", key: "pills" })).toBeDefined();
+    // The switches are in the Bars tab, not under the stats.
+    expect(await ui.find({ type: "Box", key: "pills" })).toBeUndefined();
     await ui.unmount();
   }
 });
@@ -486,7 +503,7 @@ test("desktop band: an expired cache in red with the way out, a /model switch in
   expect(pill.props.backgroundColor).toBe("rgba(214,69,69,0.12)");
   const value = await ui.find({ type: "Text", text: "expired" });
   expect(value?.props.color).toBe("error");
-  expect(await texts(ui)).toMatch(/expired\n│\n\/compact/);
+  expect(await texts(ui)).toMatch(/expired\n·\n\/compact/);
   await ui.unmount();
 });
 
@@ -510,19 +527,20 @@ test("desktop band: the 7-day pace projection, and the day budget when the week 
   await ui.unmount();
 });
 
-test("desktop card: a compact header, six tiles, the book line and the switches; Compact in the header", async ($, on) => {
+test("desktop card: no border of its own, a header of slim segments in two tracks, six flat tiles and the book line; no Compact", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
   await hud($, "expand");
   const ui = await band($, "desktop");
   expect((await ui.find({ type: "Button", key: "toggle" }))?.props.label).toBe("▼");
-  const card = ((await ui.findAll({ type: "Box" })) as any[]).find((b) => b.props.borderStyle === "round" && b.props.paddingX === 2);
-  expect(card?.props).toMatchObject({ paddingX: 2, paddingY: "sm", gap: "sm", borderColor: "subtle" });
-  // Tabs left, ranges and Compact right; the active ones not dimmed.
-  expect((await ui.find({ type: "Button", key: "tab-overview" }))?.props.dimColor).toBe(false);
-  expect((await ui.find({ type: "Button", key: "tab-models" }))?.props.dimColor).toBe(true);
-  expect((await ui.find({ type: "Button", key: "range-all" }))?.props.dimColor).toBe(false);
-  expect(JSON.stringify(await ui.find({ type: "Box", key: "ranges" }))).toContain('"compact"');
+  // The app frames the band: the card draws no border of its own.
+  const card = ((await ui.findAll({ type: "Box" })) as any[]).find((b) => b.props.paddingY === "xs" && b.props.gap === "sm");
+  expect(card?.props).toMatchObject({ paddingX: 1, paddingY: "xs", gap: "sm" });
+  expect(card?.props.borderStyle).toBeUndefined();
+  // Tabs left, ranges and the ▼ right, each group on its own soft track; no Compact anywhere.
+  expect(JSON.stringify(await ui.find({ type: "Box", key: "head" }))).not.toMatch(/ompact/);
+  for (const key of ["tabs-track", "range-track"]) expect((await ui.find({ type: "Box", key }))?.props).toMatchObject({ backgroundColor: "rgba(128,128,128,0.08)", flexDirection: "row" });
+  expect((await ui.find({ type: "Box", key: "tabs-track" }))?.props.borderStyle).toBeUndefined();
   // Two prompts, two replies; one session, one day; two requests of 100.5k tokens on Opus.
   const tile = async (key: string) => JSON.stringify(await ui.find({ type: "Box", key: `tile-${key}` }));
   expect(await tile("tokens")).toContain("201k ≈ $");
@@ -532,14 +550,25 @@ test("desktop card: a compact header, six tiles, the book line and the switches;
   expect(await tile("favorite")).toContain("Opus 5.5");
   const hour = new Date(NOW).getHours();
   expect(await tile("peak")).toContain(`${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "AM" : "PM"}`);
-  for (const key of ["tile-tokens", "tile-peak"]) expect((await ui.find({ type: "Box", key }))?.props).toMatchObject({ borderStyle: "round", backgroundColor: "rgba(128,128,128,0.1)" });
+  for (const key of ["tile-tokens", "tile-peak"]) expect((await ui.find({ type: "Box", key }))?.props).toMatchObject({ borderColor: "rgba(128,128,128,0.15)", backgroundColor: "rgba(128,128,128,0.08)", paddingY: 0 });
+  // The active tab and range on a raised segment (0.18) with bold text; the others no fill, dim.
+  for (const [key, active] of [["tab-overview", true], ["tab-models", false], ["tab-bars", false], ["range-all", true], ["range-30", false], ["range-7", false]] as const) {
+    const box = await ui.find({ type: "Box", key: `${key}-seg` });
+    expect(box?.props.backgroundColor).toBe(active ? "rgba(128,128,128,0.18)" : "rgba(128,128,128,0.0)");
+    expect(box?.props.paddingY).toBe(0);
+    expect(box?.props.borderStyle).toBeUndefined();
+    const text = (await segText(ui, key))?.props;
+    expect(text?.dimColor).toBe(active ? undefined : true);
+    expect(text?.bold).toBe(active ? true : undefined);
+  }
+  expect(JSON.stringify(await ui.find({ type: "Box", key: "head" }))).not.toContain("│");
   expect(await texts(ui)).toMatch(/You've used ~\d+× more tokens than|So far, about \d+% of the tokens in/);
-  // The switches stay last, under the stats.
-  const last = ((await ui.findAll({ type: "Box" })) as any[]).filter((b) => ["head", "overview", "pills", "models"].includes(b.key ?? b.props?.key));
-  expect(last.map((b) => b.key ?? b.props?.key)).toEqual(["head", "overview", "pills"]);
-  await ui.press({ key: "compact" });
+  // The stats alone under the header: the switches are in the Bars tab.
+  const last = ((await ui.findAll({ type: "Box" })) as any[]).filter((b) => ["head", "overview", "pills", "models", "bars"].includes(b.key ?? b.props?.key));
+  expect(last.map((b) => b.key ?? b.props?.key)).toEqual(["head", "overview"]);
+  expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
   await w.clock.advance(1);
-  expect(w.ran).toEqual(["compact"]);
+  expect(w.ran).toEqual([]);
   await ui.unmount();
 });
 
@@ -560,8 +589,9 @@ test("desktop card: the Models tab lists each model's tokens and cost, subagents
   await ui.press({ key: "range-7" });
   await ui.unmount();
   ui = await band($, "desktop");
-  expect((await ui.find({ type: "Button", key: "range-7" }))?.props.dimColor).toBe(false);
-  expect((await ui.find({ type: "Button", key: "range-all" }))?.props.dimColor).toBe(true);
+  expect((await ui.find({ type: "Box", key: "range-7-seg" }))?.props.backgroundColor).toBe("rgba(128,128,128,0.18)");
+  expect((await ui.find({ type: "Box", key: "range-all-seg" }))?.props.backgroundColor).toBe("rgba(128,128,128,0.0)");
+  expect((await segText(ui, "range-all"))?.props?.dimColor).toBe(true);
   // No agent's task description in the card.
   expect(await texts(ui)).not.toContain("scan the repo");
   await ui.unmount();
@@ -617,11 +647,11 @@ test("Models pill: the model and effort, then the subagents; amber when a /model
   const w = world(on);
   await busyTeam($, w);
   let ui = await band($, "desktop", { bodyColumns: 100 });
-  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high │ 1");
+  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high · 1");
   expect((await pictures(ui)).map((s: any) => s.props.alt)).toContain("Agents");
   await ui.unmount();
   ui = await band($, "desktop", { bodyColumns: 200 });
-  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high │ 1 running · 1");
+  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high · 1 running · 1");
   let pill = await ui.find({ type: "Box", key: "models" });
   expect(pill.props.backgroundColor).toBe("rgba(196,80,127,0.11)");
   // Its card: the main thread's model, effort and token mix, then every subagent model.
@@ -637,7 +667,7 @@ test("Models pill: the model and effort, then the subagents; amber when a /model
   w.agents = [{ id: "a1", status: "completed", description: "scan the repo", type: "general-purpose" }];
   await complete($, { agentId: "a1" });
   ui = await band($, "desktop", { bodyColumns: 200 });
-  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high │ 1 Haiku");
+  expect(await pillAt(ui, "models")).toBe("Opus 5.5 · high · 1 Haiku");
   await ui.unmount();
   // A /model switch while the cache is warm: amber, the new model named, the rewrite in the card.
   w.model = "claude-sonnet-5-5";
@@ -676,10 +706,10 @@ test("every pill's icon, the Models hub too, keeps 3:1 contrast on dark and ligh
       const color = icon.props.source.match(/(?:stroke|fill)="(#[0-9a-f]{6})"/)[1];
       for (const back of ["#262624", "#1f1e1d", "#faf9f5", "#ffffff"]) expect(contrastOn(color, pill.props.backgroundColor, back)).toBeGreaterThanOrEqual(3);
     }
-    // The Models icon: a hub of four circles and its links, 16 px, the same 2-unit stroke as the
+    // The Models icon: a hub of four circles and its links, 14 px, the same 2-unit stroke as the
     // other icons, pure vector (pictures() also rules out scripts, links and outside images).
     const hub = ((await pictures(ui)) as any[]).find((s) => s.props.alt === "Model and effort");
-    expect(hub.props).toMatchObject({ width: 16, height: 16 });
+    expect(hub.props).toMatchObject({ width: 14, height: 14 });
     expect(hub.props.source.match(/<circle /g)?.length).toBe(4);
     expect(hub.props.source).toContain('stroke-width="2"');
     expect(hub.props.source).not.toMatch(/<text|<use|url\(/);
@@ -688,23 +718,29 @@ test("every pill's icon, the Models hub too, keeps 3:1 contrast on dark and ligh
   }
 });
 
-test("the card's Visible bars toggles switch a pill at once, and the store keeps seven booleans", async ($, on) => {
+test("the card's Bars tab switches a pill at once, and the store keeps seven booleans", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
-  await hud($, "expand");
-  const ui = await band($, "desktop", { bodyColumns: 130 });
+  const ui = await barsTab($, "desktop", { bodyColumns: 130 });
   for (const [key, label] of [["pill-context", "✓ Context"], ["pill-fiveHour", "✓ 5h"], ["pill-sevenDay", "✓ 7d"], ["pill-cache", "✓ Cache"], ["pill-cost", "✓ Cost"], ["pill-saved", "✓ Saved"], ["pill-models", "✓ Models"]]) {
     const b = await ui.find({ type: "Button", key });
     expect(b?.props.label).toBe(label);
-    expect(b?.props.dimColor).toBe(false);
+    expect(b?.props.plain).toBe(true);
     expect(b?.props.hotkey).toBeUndefined();
+    // On: a soft blue fill and edge on the card's own Box, bright text; the button itself has no frame.
+    expect((await ui.find({ type: "Box", key: `${key}-seg` }))?.props).toMatchObject({ backgroundColor: "rgba(59,130,246,0.14)", borderColor: "rgba(59,130,246,0.38)", paddingY: 0 });
+    expect((await segText(ui, key))?.props?.dimColor).toBeUndefined();
   }
   expect(await texts(ui)).toContain("Visible bars:");
   await ui.press({ key: "pill-cost" });
   // Redrawn in place, no reload: the switch reads off, dim.
   const off = await ui.find({ type: "Button", key: "pill-cost" });
-  expect(off?.props.label).toBe("○ Cost");
-  expect(off?.props.dimColor).toBe(true);
+  expect(off?.props.label).toBe("Cost");
+  expect(off?.props.plain).toBe(true);
+  // Its chip: a soft blue fill when on, a faint ghost outline when off, on the card's own Box.
+  expect((await segText(ui, "pill-cost"))?.props?.dimColor).toBe(true);
+  expect((await ui.find({ type: "Box", key: "pill-cost-seg" }))?.props).toMatchObject({ backgroundColor: "rgba(128,128,128,0.0)", borderColor: "rgba(128,128,128,0.22)" });
+  expect((await ui.find({ type: "Box", key: "pill-cache-seg" }))?.props.backgroundColor).toBe("rgba(59,130,246,0.14)");
   // Collapsed, the band has lost the cost pill and kept the rest: six on, the two rows of v1.0.0.
   await ui.press({ key: "toggle" });
   expect(await rowsOf(ui)).toEqual([TOP, ["cache", "saved", "models", "tog"]]);
@@ -811,7 +847,7 @@ test("a spend limit and a limit kind this code does not name climb with the othe
   const limits = ["gauge-five_hour", "gauge-seven_day", "gauge-spend_limit", "gauge-seven_day_opus"];
   expect((await rowsOf(ui))[0]).toEqual(["context", ...limits]);
   // Wide: each limit with its label, and the gauges at their full length.
-  expect(await pillAt(ui, "gauge-seven_day_opus")).toMatch(/^seven_day_opus 20% │ /);
+  expect(await pillAt(ui, "gauge-seven_day_opus")).toMatch(/^seven_day_opus 20% · /);
   expect(await pillAt(ui, "gauge-spend_limit")).toMatch(/^\$ 40%/);
   expect(((await pictures(ui)) as any[]).filter((p) => / used$/.test(p.props.alt)).map((p) => p.props.width)).toEqual([56, 56, 56, 56]);
   await ui.unmount();
@@ -865,14 +901,14 @@ test("each line keeps room for the ▲ where the ▲ sits", async ($, on) => {
   const topAlone = await fullFrom("context", full);
   const topAloneNormal = await fullFrom("gauge-five_hour", normal);
   // Alone, the top line also holds the ▲: 4.5 cells and a 1.2-cell gap more, with the margin of
-  // the line's richest words (1.04× for the labels, 1.10× once a pill shows its full words): 6
-  // columns more either way.
+  // the line's richest words (1.04× for the labels, 1.10× once a pill shows its full words): about
+  // 6 columns more, 5 or 6 by where the width falls (the 14 px icons moved it).
   expect(topTwoLinesNormal).toBe(78);
-  expect(topAloneNormal - topTwoLinesNormal).toBe(6);
+  expect(topAloneNormal - topTwoLinesNormal).toBe(5);
   expect(topAlone - topTwoLines).toBe(6);
-  // The top line's last step, the context's change, from 113 columns; the word "cache" from 102.
-  expect(topTwoLines).toBe(113);
-  expect(bottom).toBe(102);
+  // The top line's last step, the context's change, from 112 columns; the word "cache" from 101.
+  expect(topTwoLines).toBe(112);
+  expect(bottom).toBe(101);
 });
 
 test("Saved pill, short: a dash before any saving, whole dollars from $10", async ($, on) => {
@@ -918,10 +954,10 @@ test("a toggle keeps another session's choices for the other pills", async ($, o
 test("the switches and the Saved pill in French", { options: { language: "fr" } }, async ($, on) => {
   const w = world(on);
   await busyDay($, w);
-  await hud($, "expand");
-  let ui = await band($, "desktop", { bodyColumns: 130 });
+  let ui = await barsTab($, "desktop", { bodyColumns: 130 });
   const all = await texts(ui);
   expect(all).toContain("Pastilles visibles :");
+  expect(all).toContain("Préréglages");
   expect((await ui.find({ type: "Button", key: "pill-saved" }))?.props.label).toBe("✓ Économies");
   expect((await ui.find({ type: "Button", key: "pill-cost" }))?.props.label).toBe("✓ Coût");
   await ui.unmount();
@@ -1043,12 +1079,12 @@ test("the switches reach the terminal row too; its card offers the six it has", 
   expect(row).not.toMatch(/running · /);
   expect(row).toMatch(/5h ━/);
   await ui.unmount();
-  await hud($, "expand");
-  ui = await band($, "terminal");
-  for (const key of ["pill-cache", "pill-cost", "pill-models"]) expect((await ui.find({ type: "Button", key }))?.props.label).toMatch(/^○ /);
+  ui = await barsTab($, "terminal");
+  for (const key of ["pill-cache", "pill-cost", "pill-models"]) expect((await ui.find({ type: "Button", key }))?.props.label).not.toMatch(/^✓ /);
   expect(await ui.find({ type: "Button", key: "pill-saved" })).toBeUndefined();
   for (const key of ["pill-context", "pill-fiveHour", "pill-sevenDay"]) expect((await ui.find({ type: "Button", key }))?.props.label).toMatch(/^✓ /);
-  // The card itself shows the stats.
+  // Its Overview tab shows the stats.
+  await ui.press({ key: "tab-overview" });
   expect(await texts(ui)).toContain("Total tokens");
   await ui.unmount();
 });
@@ -1075,90 +1111,123 @@ test("the terminal keeps its text row and box bars: no pictures there", async ($
   await ui.unmount();
 });
 
-// ---------- Compact ----------
+// ---------- Strictly read-only: no Compact, no command ----------
 
-test("Compact runs /compact once per click, on every surface", async ($, on) => {
+test("no Compact button anywhere: not on the desktop or the terminal, collapsed or open, on any tab, working or idle", async ($, on) => {
   const w = world(on);
   await start($);
-  await measure($);
+  await measure($, { promptCache: WARM });
   await step($);
   await complete($);
+  const states: Record<string, unknown>[] = [{}, { isWorking: true }, { view: { agentId: "a1" } }];
+  for (const expanded of [false, true]) {
+    if (expanded) await hud($, "expand");
+    for (const tab of ["tab-overview", "tab-models", "tab-bars"]) {
+      if (expanded) {
+        const first = await band($, "desktop");
+        await first.press({ key: tab });
+        await first.unmount();
+      }
+      for (const surface of SURFACES) {
+        for (const props of states) {
+          const ui = await band($, surface, props);
+          expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
+          expect(await ui.find({ type: "Box", key: "compact-chip" })).toBeUndefined();
+          expect(await ui.find({ type: "Box", key: "compact-seg" })).toBeUndefined();
+          const labels = ((await ui.findAll({ type: "Button" })) as any[]).map((b) => String(b.props.label));
+          expect(labels.some((l) => /compact/i.test(l))).toBe(false);
+          expect(await texts(ui)).not.toMatch(/Compact|Compacting|waits for Claude/);
+          await ui.unmount();
+        }
+      }
+    }
+  }
+  expect(w.ran).toEqual([]);
+});
+
+test("$.command.run is never called: a full session of presses, compactions and a cold cache runs no command", async ($, on) => {
+  const w = world(on);
+  // The world's engine records every command that reaches it, whatever its name: w.ran.
+  w.usage = { ...w.usage, promptCache: WARM, context: { tokens: 950_000, window: 1_000_000, percent: 95 } };
   for (const surface of SURFACES) {
-    const ui = await band($, surface);
-    if (!(await ui.find({ type: "Button", key: "compact" }))) await ui.press({ key: "toggle" });
-    await ui.press({ key: "compact" });
-    // The press defers the command by a timer: nothing runs until it fires.
-    await w.clock.advance(1);
+    await start($, surface);
+    await measure($, { promptCache: WARM, context: { tokens: 950_000, window: 1_000_000, percent: 95 } });
+    await step($);
+    await complete($);
+    // Mount, expand, press every tab, range, chip and preset, then fold again.
+    let ui = await band($, surface);
+    if (!(await ui.find({ type: "Button", key: "tab-models" }))) await ui.press({ key: "toggle" });
+    for (const key of ["tab-models", "tab-bars", "tab-overview", "range-30", "range-7", "range-all"]) await ui.press({ key });
+    await ui.press({ key: "tab-bars" });
+    await ui.unmount();
+    ui = await band($, surface);
+    for (const key of ["pill-cost", "pill-cost", "pill-cache", "pill-cache", "preset-lean", "preset-all"]) await ui.press({ key });
+    await ui.press({ key: "tab-overview" });
+    await ui.press({ key: "toggle" });
+    await ui.unmount();
+    // A compaction, the person's own or automatic, only observed.
+    await $.session.compact({ trigger: "manual", messages: [MSG] } as any);
+    await $.session.compact({ trigger: "auto", messages: [MSG] } as any);
+    // Idle past the cache lifetime: cold, above 120k, the hint showing in the Cache card.
+    await w.clock.advance(2 * HOUR);
+    ui = await band($, surface, { bodyColumns: 130 });
+    await ui.unmount();
+    await hud($, "expand");
+    ui = await band($, surface);
+    await ui.unmount();
+    await $.session.end({ reason: "other", sessionId: "session-1", resume: { id: "session-1" } } as any);
+  }
+  await w.clock.advance(6 * HOUR);
+  // Only /hud, asked of the mod by the tests themselves, was ever run, and the mod answers it
+  // itself: nothing the mod called ever reached the engine.
+  expect(w.ran).toEqual([]);
+});
+
+test("the command spy is live: a command run from outside the mod is recorded", async ($, on) => {
+  const w = world(on);
+  await $.command.run({ command: "compact" } as any);
+  expect(w.ran).toEqual(["compact"]);
+});
+
+test("every header and Bars-tab control is a plain Button; on the desktop it holds a card Box, with no frame around it", async ($, on) => {
+  const w = world(on);
+  await busyDay($, w);
+  const HEADER = ["tab-overview", "tab-models", "tab-bars", "range-all", "range-30", "range-7", "toggle"];
+  const BARS = ["pill-context", "pill-fiveHour", "pill-sevenDay", "pill-cache", "pill-cost", "pill-saved", "pill-models", "preset-lean", "preset-all"];
+  for (const surface of SURFACES) {
+    const ui = await barsTab($, surface, { bodyColumns: 130 });
+    const buttons = (await ui.findAll({ type: "Button" })) as any[];
+    // The terminal's row has no Saved part: its Bars tab offers six.
+    const expected = surface === "desktop" ? [...HEADER, ...BARS] : [...HEADER, ...BARS.filter((k) => k !== "pill-saved")];
+    expect(buttons.map((b) => b.props.key).sort()).toEqual(expected.sort());
+    for (const b of buttons) {
+      expect(b.props.plain).toBe(true);
+      expect(b.props.hotkey).toBeUndefined();
+      const inner = (b.children ?? []) as any[];
+      if (surface === "desktop") {
+        // A card button: one Box inside, tight, nothing taller than a line; no Button sits in a bordered Box.
+        expect(inner.length).toBe(1);
+        expect(inner[0].type).toBe("Box");
+        expect(inner[0].props.key).toBe(`${b.props.key}-seg`);
+        expect(inner[0].props.paddingY).toBe(0);
+      } else {
+        // The terminal draws no chrome for a plain button: no Box and no brackets.
+        expect(inner.every((c: any) => c.type === "Text")).toBe(true);
+        expect(String(b.props.label)).not.toMatch(/[\[\]]/);
+      }
+    }
+    // On the desktop no Box that wraps a Button draws a border of its own (the card's inner Box, inside the Button, may).
+    if (surface === "desktop") {
+      for (const box of (await ui.findAll({ type: "Box" })) as any[]) {
+        if (JSON.stringify(box.children ?? []).includes('"type":"Button"')) expect(box.props.borderStyle).toBeUndefined();
+      }
+      // The two tracks: the soft surface, tight, one row.
+      for (const key of ["tabs-track", "range-track"]) {
+        expect((await ui.find({ type: "Box", key }))?.props).toMatchObject({ backgroundColor: "rgba(128,128,128,0.08)", flexDirection: "row", paddingX: "xs" });
+      }
+    }
     await ui.unmount();
   }
-  expect(w.ran).toEqual(["compact", "compact"]);
-});
-
-test("while a press is pending the card says Compacting… and offers no button", async ($, on) => {
-  const w = world(on);
-  await start($);
-  await measure($);
-  await step($);
-  await complete($);
-  await hud($, "expand");
-  const ui = await band($, "terminal");
-  await ui.press({ key: "compact" });
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
-  expect(await texts(ui)).toContain("Compacting…");
-  await w.clock.advance(1);
-  expect(w.ran).toEqual(["compact"]);
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeDefined();
-  await ui.unmount();
-});
-
-test("no Compact button while Claude works, in an agent's view, or during a compaction", async ($, on) => {
-  const w = world(on);
-  await start($);
-  await measure($);
-  await step($);
-  await complete($);
-  await hud($, "expand");
-  for (const surface of SURFACES) {
-    const working = await band($, surface, { isWorking: true });
-    expect(await working.find({ type: "Button", key: "compact" })).toBeUndefined();
-    expect(await texts(working)).toContain("Compact · waits for Claude");
-    await working.unmount();
-    const agentView = await band($, surface, { view: { agentId: "a1" } });
-    expect(await agentView.find({ type: "Button", key: "compact" })).toBeUndefined();
-    await agentView.unmount();
-  }
-  // A main-thread request in flight, the band told isWorking false: the mod's own flag holds the button back.
-  let open = () => {};
-  w.gate = new Promise<void>((r) => (open = r));
-  const stream = $.turn.step({ turnId: "t2", index: 0, model: "claude-opus-5-5", messageCount: 3 } as any);
-  const reading = stream.next();
-  await w.clock.settle();
-  let ui = await band($, "terminal", { isWorking: false });
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
-  expect(await texts(ui)).toContain("Compact · waits for Claude");
-  await ui.unmount();
-  w.gate = null;
-  open();
-  let r = await reading;
-  while (!r.done) r = await stream.next();
-  await complete($);
-  ui = await band($, "terminal", { isWorking: false });
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeDefined();
-  await ui.unmount();
-  // A compaction in flight (the person typed /compact): the same.
-  w.gate = new Promise<void>((r2) => (open = r2));
-  const compacting = $.session.compact({ trigger: "manual", messages: [MSG] } as any);
-  await w.clock.settle();
-  ui = await band($, "terminal", { isWorking: false });
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
-  await ui.unmount();
-  w.gate = null;
-  open();
-  await compacting;
-  ui = await band($, "terminal", { isWorking: false });
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeDefined();
-  await ui.unmount();
-  expect(w.ran).toEqual([]);
 });
 
 test("hours of events never run a command or compact on their own", async ($, on) => {
@@ -1440,35 +1509,6 @@ test("a /hud that fails answers for the person alone too", async ($, on) => {
   expect(answer.context).toBeUndefined();
 });
 
-test("a queued /compact keeps the button away until it returns, however long it waits", async ($, on) => {
-  const w = world(on);
-  await start($);
-  await measure($);
-  await step($);
-  await complete($);
-  await hud($, "expand");
-  let open = () => {};
-  w.runGate = new Promise<void>((r) => (open = r));
-  let ui = await band($, "terminal");
-  await ui.press({ key: "compact" });
-  await w.clock.advance(1);
-  expect(w.ran).toEqual(["compact"]);
-  await ui.unmount();
-  // Well past the 2-minute guard for a press that never started: this one is with the engine.
-  await w.clock.advance(5 * MIN);
-  ui = await band($, "terminal");
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
-  expect(await texts(ui)).toContain("Compacting…");
-  await ui.unmount();
-  w.runGate = null;
-  open();
-  await w.clock.settle();
-  ui = await band($, "terminal");
-  expect(await ui.find({ type: "Button", key: "compact" })).toBeDefined();
-  await ui.unmount();
-  expect(w.ran).toEqual(["compact"]);
-});
-
 test("the countdown rests while a survey holds the band", async ($, on) => {
   const w = world(on);
   await start($);
@@ -1609,13 +1649,12 @@ test("Desktop lean preset: one row of 5h · 7d · Cache · Cost · Saved and the
 test("the card's preset buttons and the 5h / 7d / Context switches work on every surface", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
-  await hud($, "expand");
   for (const surface of SURFACES) {
-    const ui = await band($, surface);
+    const ui = await barsTab($, surface);
     for (const key of ["preset-lean", "preset-all"]) expect((await ui.find({ type: "Button", key }))?.props).toMatchObject({ plain: true });
     expect((await ui.find({ type: "Button", key: "preset-lean" }))?.props.label).toBe("Desktop lean");
     await ui.press({ key: "preset-lean" });
-    expect((await ui.find({ type: "Button", key: "pill-context" }))?.props.label).toBe("○ Context");
+    expect((await ui.find({ type: "Button", key: "pill-context" }))?.props.label).toBe("Context");
     await ui.press({ key: "preset-all" });
     expect((await ui.find({ type: "Button", key: "pill-context" }))?.props.label).toBe("✓ Context");
     await ui.unmount();
@@ -1696,7 +1735,7 @@ test("mid-turn, the context shows the latest request's tokens, never ☀ 0; turn
   await ui.unmount();
 });
 
-test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card; the cold-compact nudge and its quiet hint by Compact", async ($, on) => {
+test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card; the read-only cold-compact nudge, in the Cache card only", async ($, on) => {
   const w = world(on, { usage: { startedAt: NOW, context: { tokens: 150_000, window: 1_000_000, percent: 15 }, rateLimits: LIMITS, cost: { usd: 4.32 } } });
   await start($, "desktop");
   await measure($, { context: { tokens: 150_000, window: 1_000_000, percent: 15 } });
@@ -1711,21 +1750,21 @@ test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card; 
   let all = await texts(ui);
   expect(all).toMatch(/Cache busts: 1 · ≈ \$\d+\.\d\d rewritten · last: lapsed/);
   await ui.unmount();
-  // Idle again past the lifetime: cold, above 120k: the nudge in the cache card, and a quiet
-  // hint beside Compact in the expanded card's header.
+  // Idle again past the lifetime: cold, above 120k: the read-only nudge in the cache card. The
+  // mod names the native command and never runs it.
   await w.clock.advance(2 * HOUR);
   ui = await band($, "desktop", { bodyColumns: 130 });
   all = await texts(ui);
-  expect(all).toMatch(/Cache is cold — best moment to Compact before your next turn \(avoids ≈ \$\d+\.\d\d rewrite\)\./);
+  expect(all).toMatch(/Cache is cold — good time to run \/compact \(avoids ≈ \$\d+\.\d\d rewrite\)\./);
   expect(all).toMatch(/Cache busts: 1/);
   await ui.unmount();
   await hud($, "expand");
   for (const surface of SURFACES) {
     ui = await band($, surface);
-    const hint = ((await ui.findAll({ type: "Text" })) as any[]).find((t) => t.text === "Cold cache: compact first");
-    expect(hint?.text).toBe("Cold cache: compact first");
-    expect(hint?.props.dimColor).toBe(true);
-    // Read-only: a hint, not a press.
+    // The card's header carries no hint and no button: the nudge lives in the Cache hover card.
+    expect(await texts(ui)).not.toMatch(/ompact/);
+    expect(await ui.find({ type: "Button", key: "compact" })).toBeUndefined();
+    // Read-only: a hint, never a press or a command.
     expect(w.ran).toEqual([]);
     await ui.unmount();
   }
@@ -1900,10 +1939,9 @@ test("the card's last switch on is refused with a toast; another session's store
   on("store.get", { key: /^prefs$/ }, (_$: any, e: any, next: any) => (other ? { value: onlyCache } : next(e)));
   const w = world(on);
   await busyDay($, w);
-  await hud($, "expand");
   // Another session stored "cache only"; this one shows all seven. Hiding Cache here is valid.
   other = true;
-  let ui = await band($, "desktop", { bodyColumns: 130 });
+  let ui = await barsTab($, "desktop", { bodyColumns: 130 });
   await ui.press({ key: "pill-cache" });
   expect(w.toasts).not.toContain("At least one pill stays on: switch another one on first.");
   expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ ...SEVEN, cache: false });
@@ -2084,16 +2122,17 @@ test("usage stats: days older than 27 weeks go; a reload keeps this session's da
   await ui.unmount();
 });
 
-test("usage stats: the heatmap's busiest day is the strongest blue; the others scale to it", async ($, on) => {
+test("usage stats: the heatmap's busiest day is the strongest blue; the others by rank, never below the square root", async ($, on) => {
   const busy = { v: 1, at: NOW - HOUR, start: dk(NOW - 3 * DAY), days: { [dk(NOW - 3 * DAY)]: { m: 1, h: hours(9, 1), u: { "claude-opus-5-5": [1, 400_000, 2_000, 0, 0, 2] }, v: 0 } } };
   const w = world(on, { store: { "stats:busy": busy } });
   await busyDay($, w);
   await hud($, "expand");
   const ui = await band($, "desktop");
   const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
-  // 402k tokens three days ago (level 4); today's 201k, about half of it (level 2).
-  expect(heat.props.source.match(/fill="rgb\(59,130,246\)"/g)?.length).toBe(1);
-  expect(heat.props.source.match(/fill="rgba\(59,130,246,0\.55\)"/g)?.length).toBe(1);
+  // 402k tokens three days ago (level 4); today's 201k, half of it: the quieter of two days by
+  // rank, raised to level 3 by the square root of its share.
+  expect(heat.props.source.match(/fill="#2e87fb"/g)?.length).toBe(1);
+  expect(heat.props.source.match(/fill="#3581e3"/g)?.length).toBe(1);
   expect(heat.props.alt).toBe("Activity over the last 26 weeks: 2 active days");
   // The days after today are not drawn: 26 weeks of 7, less the rest of this week.
   expect(heat.props.source.match(/<rect /g)?.length).toBe(26 * 7 - (6 - new Date(NOW).getDay()));
@@ -2123,9 +2162,9 @@ test("usage stats on the terminal, in French: the tabs, tiles, blocks and table"
   await hud($, "expand");
   let ui = await band($, "terminal");
   const labels = ((await ui.findAll({ type: "Button" })) as any[]).map((b) => b.props.label);
-  for (const word of ["Aperçu", "Modèles", "Tout", "30 j", "7 j"]) expect(labels).toContain(word);
+  for (const word of ["Aperçu", "Modèles", "Pastilles", "Tout", "30 j", "7 j"]) expect(labels).toContain(word);
   const all = await texts(ui);
-  for (const word of ["Tokens au total", "Messages", "Jours actifs", "Heure de pointe", "Modèle favori", "Pastilles visibles :"]) expect(all).toContain(word);
+  for (const word of ["Tokens au total", "Messages", "Jours actifs", "Heure de pointe", "Modèle favori"]) expect(all).toContain(word);
   expect(all).toMatch(/█/);
   await ui.press({ key: "tab-models" });
   await ui.unmount();
@@ -2239,6 +2278,66 @@ test("usage stats: a damaged huge number never sums to Infinity; more models tha
   const table = await texts(ui);
   expect(table).toContain("Others");
   expect(table).not.toMatch(/Infinity|NaN/);
+  await ui.unmount();
+  expect(w.ran).toEqual([]);
+});
+
+// ---------- v1.3.0: a quieter look ----------
+
+test("pills: a hairline border while all is well, the full border in amber and red; a soft dot between a pill's parts", async ($, on) => {
+  const w = world(on);
+  await busyDay($, w);
+  let ui = await band($, "desktop", { bodyColumns: 130 });
+  for (const key of ["context", "gauge-five_hour", "cache", "cost", "saved", "models"]) {
+    const pill = await ui.find({ type: "Box", key });
+    expect(pill.props.borderColor).toMatch(/,0\.16\)$/);
+  }
+  expect(await pillAt(ui, "cost")).toMatch(/ · \+\$/);
+  expect(await texts(ui)).not.toContain("│");
+  await ui.unmount();
+  // An expired cache: red, with its full border.
+  w.usage = { ...w.usage, context: { tokens: 150_000, window: 1_000_000, percent: 15 }, promptCache: { isWarm: false, expiresAt: NOW + HOUR, ttl: "1h" } };
+  await measure($, { context: { tokens: 150_000, window: 1_000_000, percent: 15 }, promptCache: { isWarm: false, expiresAt: NOW + HOUR, ttl: "1h" } });
+  await w.clock.advance(2 * HOUR);
+  ui = await band($, "desktop", { bodyColumns: 130 });
+  expect((await ui.find({ type: "Box", key: "cache" })).props.borderColor).toBe("rgba(214,69,69,0.36)");
+  // Icons are 14 px (13 px for the small ones), crisp vector pictures.
+  for (const s of (await pictures(ui)) as any[]) if (/^(Prompt cache|Session cost|Savings|Model and effort)$/.test(s.props.alt)) expect(s.props.width).toBe(14);
+  await ui.unmount();
+});
+
+test("the heatmap's four blues each keep 3:1 contrast on the app's dark and light backgrounds, and differ", async ($, on) => {
+  const big = { v: 1, at: NOW - HOUR, start: dk(NOW - 9 * DAY), days: {} as Record<string, any> };
+  // Four days at 1, 15, 40 and 100% of the busiest (one outlier): by the square root, levels 1 to 4.
+  for (const [n, tokens] of [[9, 10_000], [8, 150_000], [7, 400_000], [6, 1_000_000]] as const) big.days[dk(NOW - n * DAY)] = { m: 1, h: hours(9, 1), u: { "claude-opus-5-5": [1, tokens, 0, 0, 0, 0.01] }, v: 0 };
+  const w = world(on, { store: { "stats:big": big } });
+  await start($, "desktop");
+  await measure($);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
+  const fills = [...new Set((heat.props.source.match(/fill="#[0-9a-f]{6}"/g) ?? []).map((f: string) => f.slice(6, 13)))];
+  expect(fills.sort()).toEqual(["#2e87fb", "#3581e3", "#427ac3", "#547196"].sort());
+  for (const color of fills) for (const back of ["#262624", "#1f1e1d", "#faf9f5", "#ffffff"]) expect(contrastOn(color as string, "rgba(0,0,0,0.0)", back)).toBeGreaterThanOrEqual(3);
+  await ui.unmount();
+  expect(w.ran).toEqual([]);
+});
+
+test("the heatmap spreads skewed days over all four blues: one huge day does not dim the rest", async ($, on) => {
+  const days: Record<string, any> = {};
+  // 40 ordinary days of 1 to 40 million tokens, and one day of 2 billion.
+  for (let n = 1; n <= 40; n++) days[dk(NOW - n * DAY)] = { m: 1, h: hours(9, 1), u: { "claude-opus-5-5": [1, n * 1_000_000, 0, 0, 0, 0.01] }, v: 0 };
+  days[dk(NOW - 41 * DAY)] = { m: 1, h: hours(9, 1), u: { "claude-opus-5-5": [1, 2_000_000_000, 0, 0, 0, 1] }, v: 0 };
+  const w = world(on, { store: { "stats:skew": { v: 1, at: NOW - HOUR, start: dk(NOW - 41 * DAY), days } } });
+  await start($, "desktop");
+  await measure($);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  const heat = ((await pictures(ui)) as any[]).find((s) => /^Activity over the last 26 weeks/.test(s.props.alt));
+  const count = (c: string) => heat.props.source.split(`fill="${c}"`).length - 1;
+  // About a quarter of the 41 days at each level; the huge day among the strongest.
+  for (const c of ["#547196", "#427ac3", "#3581e3"]) expect(count(c)).toBeGreaterThanOrEqual(9);
+  expect(count("#2e87fb")).toBeGreaterThanOrEqual(9);
   await ui.unmount();
   expect(w.ran).toEqual([]);
 });

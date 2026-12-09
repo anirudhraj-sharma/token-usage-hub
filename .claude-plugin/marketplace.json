@@ -6,7 +6,7 @@
     {
       "name": "token-usage-hub",
       "source": "./",
-      "description": "A passive usage HUD above the prompt, expandable into a dashboard with a manual Compact button."
+      "description": "A passive, strictly read-only usage HUD above the prompt, expandable into a usage-stats card."
     }
   ]
 }

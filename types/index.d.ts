@@ -11,7 +11,7 @@
 export type HudSwitch = boolean
 
 /** The card's tab. */
-export type HudTab = 'overview' | 'models'
+export type HudTab = 'overview' | 'models' | 'bars'
 
 /** The card's range: every day kept (26 weeks), the last 30 days, or the last 7. */
 export type HudRange = 'all' | '30' | '7'
