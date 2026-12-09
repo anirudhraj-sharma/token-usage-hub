@@ -17,7 +17,7 @@ Requires Claude Code 2.1.330 or later; tested on 2.1.335 to 2.1.337. It loads in
 ```sh
 git clone https://github.com/anirudhraj-sharma/token-usage-hub.git
 cd token-usage-hub
-git checkout v1.3.0
+git checkout v1.4.0
 claude plugin install token-usage-hub --marketplace "$PWD"
 ```
 
@@ -79,6 +79,19 @@ Press **▲** to open it. The header holds the **Overview · Models · Bars** ta
 
 The stats are counted by the mod from the day you install it; nothing older is known, because it reads no files. Other open sessions' figures show up when you open the card, or within 5 minutes.
 
+### Optional: import past history
+
+Because the mod reads no files, the card starts empty. If you want your earlier usage in it, [`scripts/init.mjs`](scripts/init.mjs) is an optional, offline command-line script you run yourself, once. Claude Code never loads it.
+
+It reads your local transcripts (`~/.claude/projects`, or the folder in `CLAUDE_CONFIG_DIR`), keeps only numbers per day and model, skips anything the mod has already counted, and writes the result to the mod's `stats-past` entry after saving a backup of the store file. A session the mod counted live is skipped whole, including what it held from before the mod began counting it. Cache writes in main-thread replies are priced by the split the transcript records; the mod prices them by its own guess of the cache lifetime while it runs, so an imported cost can differ slightly. A subagent's writes are priced as the mod prices them.
+
+```sh
+node scripts/init.mjs                              # dry run: shows a preview, writes nothing
+node scripts/init.mjs --apply --confirm-closed     # writes; close Claude Code first
+```
+
+Close Claude Desktop and every CLI session before `--apply`: Claude Code rewrites the store file while it runs and would overwrite the import. Run `node scripts/init.mjs --help` for the other options (`--claude-dir`, `--store`, `--force`).
+
 ### Commands and options
 
 | Command | Effect |
@@ -98,7 +111,7 @@ The mod is a single unminified ES module, [`hooks/token-usage-hub.mjs`](hooks/to
 
 - **Read-only.** 17 `$` calls: session and usage reads, drawing the UI, the mod's own store, registering `/hud`, and one display timer that refreshes the countdowns while the cache is warm. It never runs a command (`$.command.run` is absent and banned by the audit).
 - **No network.** `hosts.named` and `hosts.unread` are both `[]`. No telemetry.
-- **No files.** Zero file reads: no transcripts, no `stats-cache.json`, no settings or credentials. It reads seven environment variables: `LC_ALL`, `LC_MESSAGES`, `LANG` and four prompt-cache switches.
+- **No files.** The mod itself makes zero file reads: no transcripts, no `stats-cache.json`, no settings or credentials. It reads seven environment variables: `LC_ALL`, `LC_MESSAGES`, `LANG` and four prompt-cache switches. The optional importer is a separate script that Claude Code never loads (see [SECURITY.md](SECURITY.md)).
 - **No tokens.** It reads only the usage figures of each request, passes every event on unchanged and adds nothing to the system prompt, messages or tools. It has no `prompt.*` or `turn.start` hooks.
 
 Mods run in Claude Code's isolated JavaScript runtime, which is not an OS sandbox; these guarantees cover this module only. Claude Code itself still talks to Anthropic as usual.
@@ -120,7 +133,7 @@ Delete the file to reset the mod.
 
 ### Verify it
 
-From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-usage-hub.mjs` for v1.3.0 is:
+From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-usage-hub.mjs` for v1.4.0 is:
 
 `03C87D54A215CBE30F09005785018D8D0DA95CFD1AB9B2DB02FC1ABF0AC5C8BE`
 
@@ -132,7 +145,8 @@ sha256sum hooks/token-usage-hub.mjs                        # Linux
 
 claude plugin validate . --json    # uses.calls, hosts.named, hosts.unread
 node scripts/audit.mjs             # static rules; ends with AUDIT PASSED
-claude plugin test .               # 98 behavioral tests
+claude plugin test .               # 100 behavioral tests
+node --test scripts/init.test.mjs  # importer tests (Node built-in runner)
 skillspector scan . --no-llm       # NVIDIA SkillSpector
 ```
 

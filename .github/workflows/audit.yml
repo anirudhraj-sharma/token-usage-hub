@@ -19,7 +19,11 @@ jobs:
           persist-credentials: false
       - name: The module parses
         run: node --check hooks/token-usage-hub.mjs
+      - name: The importer parses
+        run: node --check scripts/init.mjs
       - name: Static security audit
         run: node scripts/audit.mjs
+      - name: Importer tests
+        run: node --test scripts/init.test.mjs
       - name: SHA-256 of the module (compare with README.md)
         run: sha256sum hooks/token-usage-hub.mjs

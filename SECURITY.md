@@ -15,13 +15,19 @@ Every release keeps these; breaking one is a bug.
 
 `node scripts/audit.mjs` checks these statically on every push (zero `$.command.run`, zero `$.clock.after`, one `$.clock.every`, no `$.fs`, no assignment or destructuring of `$`, and a fixed shape for every store write). `claude plugin test .` checks them behaviorally.
 
+## The optional importer
+
+`scripts/init.mjs` is an opt-in, offline command-line script. Claude Code does not load it and the mod does not call it; you run it yourself with Node.js. It reads the transcripts under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`) and the mod's store file, and it writes only that store file, after saving a `.bak` copy next to it. It makes the new file as a temporary file beside the store (`<store>.init-tmp-<pid>`) and renames it over the store; if the write fails it removes that temporary file, or names it for you to delete. `--store` refuses a file that does not look like the mod's store. From the transcripts it keeps only numbers, day keys and model ids; no prompt, reply, code or file name is stored. A model id is copied as the transcript names it (the mod stores it the same way while it runs), after the same cleaning (lowercase, at most 64 characters of `a-z 0-9 . _ -`, else `other`). The default run is a dry run that writes nothing.
+
+`node scripts/audit.mjs` checks the importer too: it fails on network access, child processes, `eval`, dynamic imports, any import beyond `node:fs`, `node:path`, `node:os`, `node:readline` and `node:url`, reads of credential or settings files, and hardcoded personal paths, and it lists every file write for review. The audit is a lexical gate, line by line: it cannot see every indirect spelling, so the importer's code is meant to be read as well (it is one file). Invariants 1 to 6 above describe the mod; the importer is a separate tool with its own limits.
+
 ## Supported versions
 
 | Version | Supported |
 | --- | --- |
-| 1.3.x | Yes |
-| 1.2.x | Until 1.4.0 |
-| ≤ 1.1 | No |
+| 1.4.x | Yes |
+| 1.3.x | Until 1.5.0 |
+| ≤ 1.2 | No |
 
 ## Reporting a vulnerability
 

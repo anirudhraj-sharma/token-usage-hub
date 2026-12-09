@@ -337,6 +337,78 @@ ok("no package.json, lock file or node_modules");
   for (const [name, re] of ZERO) lines.forEach((line, i) => re.test(line) && console.log(`test ${rel}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`));
 }
 
+// 5b. The importer (scripts/init.mjs): an opt-in offline CLI that Claude Code never loads. It may
+// read files and write the mod's store file (and its backup), nothing else: no network, no
+// program, no code loading, no credential or settings files, no personal paths. Every line that
+// is not a // comment is checked (block comments are not special-cased: stricter, never looser).
+{
+  const INIT = "scripts/init.mjs";
+  const INIT_TEST = "scripts/init.test.mjs";
+  const INIT_IMPORTS = ["node:fs", "node:path", "node:os", "node:readline", "node:url"];
+  const FS_READS = ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "createReadStream", "realpathSync", "accessSync", "opendirSync"];
+  const FS_WRITES = ["writeFileSync", "renameSync", "copyFileSync", "mkdirSync", "unlinkSync"];
+  const INIT_ZERO = [
+    // Network.
+    ["fetch call", /\bfetch\s*\(/],
+    ["network module name", /["'`](node:)?(https?|http2|net|tls|dgram|dns|inspector|worker_threads|cluster)["'`]/],
+    ["socket/XHR/SSE/beacon", /WebSocket|XMLHttpRequest|EventSource|sendBeacon/],
+    ["Anthropic API host", /api\.anthropic\.com/],
+    // Programs.
+    ["child_process", /child_process/],
+    ["exec/spawn/fork call", /\b(execSync|execFile|execFileSync|spawn|spawnSync|fork)\s*\(|(^|[^.\w])exec\s*\(/],
+    // The same things reached indirectly (a lexical gate: a person reads the code as well).
+    ["globalThis, dlopen or computed string key", /\bglobalThis\b|\bprocess\.dlopen|\[\s*["'`][^\]]*["'`]\s*\+/],
+    // Code loading.
+    ["eval/new Function/vm/dynamic import/require", /\beval\s*\(|new\s+Function\b|\bFunction\s*\(|["'`](node:)?vm["'`]|\bimport\s*\(|\brequire\s*\(|createRequire|WebAssembly|process\.binding/],
+    // Credentials, settings, environment files.
+    // Reading the OS credential store needs a native module or a program, which the import allowlist and the
+    // child_process ban above already rule out, so it is not listed here.
+    ["config/credential/settings file", /config\.json|\.?credentials|settings\.json|settings\.local\.json|keytar|dotenv|["'`/]\.env\b|\.env["'`]|auth[_ -]?token|oauth|bearer|api[_-]?key|\bsecret/i],
+    // Personal paths and identities.
+    ["personal path or identity", /[A-Za-z]:[\\/]+Users|\/Users\/|\/home\/|anirudh|[\w.+-]+@[\w-]+\.[\w.-]+/i],
+  ];
+  const lines = fs.existsSync(path.join(repo, INIT)) ? read(INIT) : null;
+  if (!lines) fail(`${INIT} missing`);
+  else {
+    for (const [name, re] of INIT_ZERO) {
+      lines.forEach((line, i) => {
+        if (!re.test(line)) return;
+        if (isComment(line)) console.log(`note ${INIT}:${i + 1} [${name}] in a comment: ${line.trim().slice(0, 110)}`);
+        else fail(`${INIT}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`);
+      });
+    }
+    ok(`${INIT}: no forbidden pattern on a code line`);
+    // Imports: only the five node: modules, and fs only as the default import (so each write is a visible fs.<name>( call).
+    let imports = 0;
+    lines.forEach((line, i) => {
+      if (isComment(line)) return;
+      const from = line.match(/\bfrom\s+["']([^"']+)["']/) ?? line.match(/^\s*import\s+["']([^"']+)["']/);
+      if (!from) return;
+      imports++;
+      if (!INIT_IMPORTS.includes(from[1])) fail(`${INIT}:${i + 1} import of ${from[1]} (allowed: ${INIT_IMPORTS.join(", ")})`);
+      if (from[1] === "node:fs" && !/^\s*import\s+fs\s+from\s+["']node:fs["'];?\s*$/.test(line)) fail(`${INIT}:${i + 1} node:fs must be imported as "import fs from \"node:fs\"": ${line.trim()}`);
+    });
+    ok(`${INIT}: ${imports} import(s), all from the allowed node: modules`);
+    // File system: every fs.<method> is a listed read or a listed write; fs is never aliased or indexed.
+    const writes = [];
+    lines.forEach((line, i) => {
+      if (isComment(line)) return;
+      for (const m of line.matchAll(/\bfs\.(\w+)/g)) {
+        if (FS_WRITES.includes(m[1])) writes.push(`${i + 1} fs.${m[1]}: ${line.trim().slice(0, 100)}`);
+        else if (!FS_READS.includes(m[1])) fail(`${INIT}:${i + 1} fs.${m[1]} is neither a listed read nor a listed write`);
+      }
+      if (/\bfs\s*\[|=\s*fs\s*[;,)]|\}\s*=\s*fs\b/.test(line)) fail(`${INIT}:${i + 1} fs is aliased, destructured or indexed: ${line.trim().slice(0, 110)}`);
+    });
+    ok(`${INIT}: file system calls limited to reads (${FS_READS.join(", ")}) and writes (${FS_WRITES.join(", ")})`);
+    console.log(`note ${INIT}: ${writes.length} write call(s), to be read by a person (each must target the store file, its temp file or its backup):` + (writes.length ? "\n       " + writes.join("\n       ") : ""));
+    const envs = new Set();
+    lines.forEach((line) => !isComment(line) && [...line.matchAll(/process\.env(\.\w+|\[[^\]]*\])?/g)].forEach((m) => envs.add(m[0])));
+    console.log(`note ${INIT}: environment reads: ${[...envs].join(", ") || "none"}`);
+  }
+  if (!fs.existsSync(path.join(repo, INIT_TEST))) fail(`${INIT_TEST} missing`);
+  else for (const [name, re] of INIT_ZERO) read(INIT_TEST).forEach((line, i) => re.test(line) && console.log(`test ${INIT_TEST}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`));
+}
+
 // 6. Docs: hits and URLs listed.
 for (const rel of ["README.md", "SECURITY.md", "NOTICE", "LICENSE"]) {
   const lines = read(rel);
@@ -348,8 +420,12 @@ for (const rel of ["README.md", "SECURITY.md", "NOTICE", "LICENSE"]) {
   console.log(`doc  ${rel}: ${urls.length} URL(s)` + (urls.length ? "\n       " + urls.join("\n       ") : ""));
 }
 
-// 7. Hidden characters (invisible or direction marks) in the code and the docs.
-for (const rel of [MODULE, "tests/token-usage-hub.test.ts", "scripts/audit.mjs", "README.md", "SECURITY.md"]) {
+// 7. Hidden characters (invisible or direction marks) in the code, the importer and the docs.
+for (const rel of [MODULE, "tests/token-usage-hub.test.ts", "scripts/audit.mjs", "scripts/init.mjs", "scripts/init.test.mjs", "README.md", "SECURITY.md"]) {
+  if (!fs.existsSync(path.join(repo, rel))) {
+    fail(`${rel} missing`);
+    continue;
+  }
   const text = fs.readFileSync(path.join(repo, rel), "utf8");
   const bad = [...text]
     .map((c, i) => [c.codePointAt(0), i])

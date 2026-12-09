@@ -1,0 +1,862 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 anirudhraj-sharma
+//
+// Tests for scripts/init.mjs. Run from the repository root: node --test scripts/init.test.mjs
+// node:test and node:assert only. Every test builds its own config folder under the system's temp
+// folder, with synthetic transcripts and a synthetic store, and removes it afterwards.
+// Regenerate the golden file after a deliberate change: UPDATE_FIXTURE=1 node --test scripts/init.test.mjs
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  DAY_MODELS,
+  MARKER,
+  PRICES,
+  OUTPUT,
+  TTL,
+  buildPast,
+  checkSize,
+  cleanPast,
+  commandFor,
+  looksLikeStore,
+  writePrice,
+  dayKey,
+  daysBack,
+  earliestLive,
+  findStores,
+  main,
+  mergePast,
+  modelKey,
+  parseArgs,
+  plan,
+  scan,
+  summarize,
+  validatePast,
+} from "./init.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.join(HERE, "..");
+const FIXTURE = path.join(REPO, "tests", "fixtures", "init-stats-past.json");
+
+// Local wall-clock times, so day keys and hours do not depend on the time zone the tests run in.
+const NOW = new Date(2026, 11, 9, 12, 0).getTime();
+const MARKER_TIME = Date.UTC(2026, 11, 9, 12, 0);
+const ts = (mo, d, h, mi = 0, s = 0) => new Date(2026, mo - 1, d, h, mi, s).toISOString();
+
+// ---------- Helpers ----------
+
+const made = [];
+after(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function tmp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tuh-init-"));
+  made.push(dir);
+  return dir;
+}
+
+const PROMPT = "PLANTED-PROMPT-TEXT-7f3a";
+const REPLY = "PLANTED-REPLY-TEXT-91bc";
+const TOOL_PATH = "/home/planted/secret/PLANTED-FILE-PATH-4d2e.txt";
+const WIN_PATH = "C:\\Users\\planted\\PLANTED-WIN-PATH-5e6f.txt";
+const MARKERS = [PROMPT, REPLY, "PLANTED-FILE-PATH-4d2e", "PLANTED-WIN-PATH-5e6f", "planted"];
+
+function usage(o = {}) {
+  return {
+    input_tokens: o.input ?? 0,
+    output_tokens: o.output ?? 0,
+    cache_read_input_tokens: o.read ?? 0,
+    cache_creation_input_tokens: o.write ?? 0,
+    cache_creation: { ephemeral_5m_input_tokens: (o.write ?? 0) - (o.w1 ?? 0), ephemeral_1h_input_tokens: o.w1 ?? 0 },
+  };
+}
+
+// One transcript line of each kind Claude Code writes.
+const promptLine = (at, uuid, text = PROMPT) => ({ type: "user", uuid, timestamp: at, isSidechain: false, message: { role: "user", content: text } });
+const toolResultLine = (at, uuid) => ({ type: "user", uuid, timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: TOOL_PATH }] } });
+function replyLine(at, id, model, u, extra = {}) {
+  const block = extra.block ?? { type: "text", text: REPLY };
+  return {
+    type: "assistant",
+    uuid: extra.uuid ?? `${id}-${at}-${block.type}`,
+    timestamp: at,
+    isSidechain: extra.sidechain === true,
+    requestId: `req-${id}`,
+    message: { id, role: "assistant", model, content: [block], usage: usage(u) },
+  };
+}
+const toolUseBlock = { type: "tool_use", id: "t1", name: "Read", input: { file_path: TOOL_PATH, other: WIN_PATH } };
+
+function writeLines(file, lines) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))).join("\n") + "\n");
+}
+const mainFileAt = (cfg, project, session) => path.join(cfg, "projects", project, `${session}.jsonl`);
+const subFileAt = (cfg, project, session, agent) => path.join(cfg, "projects", project, session, "subagents", `agent-${agent}.jsonl`);
+const mainFile = mainFileAt;
+const subFile = subFileAt;
+
+function newConfig(store = {}, name = "token-usage-hub_local-abc123.json") {
+  const cfg = tmp();
+  fs.mkdirSync(path.join(cfg, "plugins", "store"), { recursive: true });
+  fs.mkdirSync(path.join(cfg, "projects"), { recursive: true });
+  const file = path.join(cfg, "plugins", "store", name);
+  fs.writeFileSync(file, JSON.stringify(store, null, 2) + "\n");
+  return { cfg, file };
+}
+
+async function run(argv, { env = {}, now = NOW } = {}) {
+  const out = [];
+  const err = [];
+  const code = await main(argv, { env, now, out: (l) => out.push(l), err: (l) => err.push(l), homedir: path.join(os.tmpdir(), "tuh-no-home") });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+const snapshot = (file) => ({ text: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs });
+const strings = (v, into = []) => {
+  if (typeof v === "string") into.push(v);
+  else if (v && typeof v === "object") for (const k of Object.keys(v)) (into.push(k), strings(v[k], into));
+  return into;
+};
+
+// A small history: two sessions on two days, one reply streamed as three lines.
+function simpleHistory(cfg) {
+  writeLines(mainFile(cfg, "proj-a", "sess-1"), [
+    promptLine(ts(11, 3, 10, 0, 0), "u1"),
+    replyLine(ts(11, 3, 10, 0, 5), "msg-1", "claude-opus-4-8", { input: 100, output: 5, read: 20000, write: 3000, w1: 1000 }, { block: { type: "thinking", thinking: REPLY } }),
+    replyLine(ts(11, 3, 10, 0, 6), "msg-1", "claude-opus-4-8", { input: 100, output: 40, read: 20000, write: 3000, w1: 1000 }, { block: toolUseBlock }),
+    replyLine(ts(11, 3, 10, 0, 7), "msg-1", "claude-opus-4-8", { input: 100, output: 400, read: 20000, write: 3000, w1: 1000 }),
+    toolResultLine(ts(11, 3, 10, 0, 9), "u2"),
+    replyLine(ts(11, 3, 10, 1, 0), "msg-2", "claude-sonnet-4-6", { input: 10, output: 200, read: 30000, write: 0 }),
+  ]);
+  writeLines(mainFile(cfg, "proj-b", "sess-2"), [promptLine(ts(11, 4, 21, 15), "u3"), replyLine(ts(11, 4, 21, 15, 20), "msg-3", "claude-haiku-4-5", { input: 50, output: 60, read: 1000, write: 0 })]);
+}
+
+// ---------- Mirrors of the module ----------
+
+test("the price table, output multiplier and helpers match hooks/token-usage-hub.mjs", () => {
+  const src = fs.readFileSync(path.join(REPO, "hooks", "token-usage-hub.mjs"), "utf8");
+  const block = src.match(/const PRICES = (\{[\s\S]*?\n\});/)[1];
+  const json = block.replace(/\b(input|read|over|at)\s*:/g, '"$1":').replace(/(\d)_(\d)/g, "$1$2").replace(/,(\s*\})/g, "$1");
+  assert.deepEqual(PRICES, JSON.parse(json));
+  assert.equal(OUTPUT, Number(src.match(/const OUTPUT = (\d+);/)[1]));
+  assert.equal(DAY_MODELS, Number(src.match(/const DAY_MODELS = (\d+);/)[1]));
+  const body = (text, name) => {
+    const m = text.match(new RegExp(`(?:export )?function ${name}\\(([\\s\\S]*?)\\n\\}\\n`));
+    return m ? m[0].replace(/^export /, "").replace(/\s+/g, " ") : null;
+  };
+  const mine = fs.readFileSync(path.join(HERE, "init.mjs"), "utf8");
+  for (const name of ["modelId", "modelKey", "dayKey", "daysBack", "priceOf", "writePrice"]) {
+    assert.ok(body(src, name), `${name} found in the module`);
+    assert.equal(body(mine, name), body(src, name), `${name} is the module's`);
+  }
+  // The constants, as text.
+  const constant = (text, name) => text.match(new RegExp(`^(?:export )?const ${name} = (.*);$`, "m"))?.[1];
+  for (const name of ["STATS_PREFIX", "STATS_VERSION", "STATS_WEEKS", "STATS_KEEP_DAYS", "PAST_IDS", "DAY_RE", "MODEL_RE", "NOT_KEYS", "NUMBER_CAP"]) {
+    assert.ok(constant(src, name) !== undefined, `${name} found in the module`);
+    assert.equal(constant(mine, name), constant(src, name), `${name} is the module's`);
+  }
+  assert.ok(src.includes('const TTL = { "5m": 5 * MINUTE, "1h": HOUR };') && src.includes("const MINUTE = 60_000;") && src.includes("const HOUR = 60 * MINUTE;"));
+  assert.deepEqual(TTL, { "5m": 300000, "1h": 3600000 });
+  // The module's cleaners (daysOf, pastOf) and the importer's copies (cleanDays, cleanPast): the same
+  // code once the names that differ (count/num, hasOwnProperty/own, the parameter s) are made alike.
+  const normal = (text, name, as) =>
+    body(text, name)
+      .replace(new RegExp(`\\b${name}\\b`, "g"), as)
+      .replace(/\bblankRow\(\)/g, "[0, 0, 0, 0, 0, 0]")
+      .replace(/\bcount\(/g, "num(")
+      .replace(/Object\.prototype\.hasOwnProperty\.call\(/g, "own(")
+      .replace(/\bdaysOf\b/g, "cleanDays")
+      .replace(/\bs\b/g, "raw")
+      .replace(/\s+/g, "");
+  const code = (text) => text.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  assert.equal(normal(code(mine), "cleanDays", "X"), normal(code(src), "daysOf", "X"), "cleanDays is the module's daysOf");
+  assert.equal(normal(code(mine), "cleanPast", "X"), normal(code(src), "pastOf", "X"), "cleanPast is the module's pastOf");
+});
+
+test("modelKey: dated, provider-prefixed and odd ids", () => {
+  assert.equal(modelKey("us.anthropic.claude-sonnet-5-5-20260101-v1:0"), "claude-sonnet-5-5");
+  assert.equal(modelKey("claude-opus-4-8[1m]"), "claude-opus-4-8");
+  assert.equal(modelKey("Weird Model!"), "other");
+  assert.equal(modelKey("constructor"), "other");
+  assert.equal(modelKey(""), "other");
+});
+
+// ---------- Counting ----------
+
+test("a reply streamed over several lines counts once, with the largest counts", async () => {
+  const { cfg } = newConfig();
+  simpleHistory(cfg);
+  const s = await scan(cfg);
+  const built = buildPast(s, { now: NOW });
+  const day = built.days["2026-11-03"];
+  assert.equal(day.u["claude-opus-4-8"][0], 1, "one request");
+  assert.equal(day.u["claude-opus-4-8"][1], 100);
+  assert.equal(day.u["claude-opus-4-8"][2], 400, "the largest output seen");
+  assert.equal(day.u["claude-opus-4-8"][3], 20000);
+  assert.equal(day.u["claude-opus-4-8"][4], 3000);
+  // 1 prompt + 2 main-thread replies; the tool result line is not a prompt.
+  assert.equal(day.m, 3);
+  assert.equal(day.h[10], 3);
+  // Cost, as the module computes it: 5-minute writes 1.25x, 1-hour writes 2x, output 5x, all of input's price.
+  const usd = (100 * 5 + 20000 * 0.5 + 2000 * 1.25 * 5 + 1000 * 2 * 5 + 400 * 5 * 5) / 1e6;
+  assert.ok(Math.abs(day.u["claude-opus-4-8"][5] - usd) < 1e-12);
+  assert.deepEqual(built.starts, { "2026-11-03": 1, "2026-11-04": 1 });
+});
+
+test("a copied line in a fork counts once across files", async () => {
+  const { cfg } = newConfig();
+  simpleHistory(cfg);
+  writeLines(mainFile(cfg, "proj-a", "sess-fork"), [
+    promptLine(ts(11, 3, 10, 0, 0), "u1"),
+    replyLine(ts(11, 3, 10, 0, 7), "msg-1", "claude-opus-4-8", { input: 100, output: 400, read: 20000, write: 3000, w1: 1000 }),
+  ]);
+  const built = buildPast(await scan(cfg), { now: NOW });
+  assert.equal(built.days["2026-11-03"].u["claude-opus-4-8"][0], 1);
+  assert.equal(built.days["2026-11-03"].m, 3);
+});
+
+test("a subagent's requests add tokens and cost but not messages", async () => {
+  const { cfg } = newConfig();
+  writeLines(mainFile(cfg, "p", "s"), [promptLine(ts(11, 3, 9), "u1"), replyLine(ts(11, 3, 9, 0, 5), "m1", "claude-sonnet-4-6", { input: 1, output: 1 })]);
+  writeLines(subFile(cfg, "p", "s", "a1"), [
+    replyLine(ts(11, 3, 9, 0, 30), "sub-1", "claude-haiku-4-5", { input: 1000, output: 500, read: 2000 }, { sidechain: true }),
+    promptLine(ts(11, 3, 9, 0, 31), "su1"),
+  ]);
+  const s = await scan(cfg);
+  assert.equal(s.stat.subagentFiles, 1);
+  const day = buildPast(s, { now: NOW }).days["2026-11-03"];
+  assert.equal(day.m, 2, "the prompt and the one main-thread reply");
+  assert.equal(day.u["claude-haiku-4-5"][0], 1);
+  assert.equal(day.u["claude-haiku-4-5"][1], 1000);
+});
+
+test("a subagent's cache writes are priced at 5 minutes, a main reply's by the transcript's split", async () => {
+  const { cfg } = newConfig();
+  writeLines(mainFile(cfg, "p", "s"), [promptLine(ts(11, 3, 9), "u1"), replyLine(ts(11, 3, 9, 0, 5), "m1", "claude-opus-4-8", { write: 1000, w1: 1000 })]);
+  writeLines(subFile(cfg, "p", "s", "a1"), [replyLine(ts(11, 3, 9, 0, 30), "sub-1", "claude-opus-4-7", { write: 1000, w1: 1000 }, { sidechain: true })]);
+  const day = buildPast(await scan(cfg), { now: NOW }).days["2026-11-03"];
+  assert.ok(Math.abs(day.u["claude-opus-4-8"][5] - (1000 * 2 * 5) / 1e6) < 1e-12, "1-hour writes at 2x");
+  assert.ok(Math.abs(day.u["claude-opus-4-7"][5] - (1000 * 1.25 * 5) / 1e6) < 1e-12, "a subagent's at 1.25x, as the module prices them");
+  assert.equal(day.u["claude-opus-4-7"][4], 1000, "the tokens are all counted");
+  assert.equal(writePrice({ input: 5 }, TTL["1h"]), 10);
+  assert.equal(writePrice({ input: 5 }, TTL["5m"]), 6.25);
+});
+
+test("only main transcripts and subagents/**/agent-*.jsonl are read; journals and tool results are not", async () => {
+  const { cfg } = newConfig();
+  writeLines(mainFile(cfg, "p", "s"), [promptLine(ts(11, 3, 9), "u1"), replyLine(ts(11, 3, 9, 0, 5), "m1", "claude-sonnet-4-6", { input: 1 })]);
+  writeLines(subFile(cfg, "p", "s", "a1"), [replyLine(ts(11, 3, 9, 0, 30), "sub-1", "claude-haiku-4-5", { input: 10 }, { sidechain: true })]);
+  writeLines(path.join(cfg, "projects", "p", "s", "subagents", "workflows", "wf_1", "agent-w1.jsonl"), [replyLine(ts(11, 3, 9, 0, 31), "sub-2", "claude-haiku-4-5", { input: 100 }, { sidechain: true })]);
+  writeLines(path.join(cfg, "projects", "p", "s", "subagents", "workflows", "wf_1", "journal.jsonl"), [replyLine(ts(11, 3, 9, 0, 32), "j-1", "claude-haiku-4-5", { input: 1000 }, { sidechain: true })]);
+  writeLines(path.join(cfg, "projects", "p", "s", "tool-results", "x.jsonl"), [replyLine(ts(11, 3, 9, 0, 33), "t-1", "claude-haiku-4-5", { input: 10000 }, { sidechain: true })]);
+  writeLines(path.join(cfg, "projects", "p", "s", "subagents", "notes.jsonl"), [replyLine(ts(11, 3, 9, 0, 34), "n-1", "claude-haiku-4-5", { input: 100000 }, { sidechain: true })]);
+  const s = await scan(cfg);
+  assert.equal(s.stat.files, 3);
+  assert.equal(s.stat.subagentFiles, 2);
+  assert.equal(buildPast(s, { now: NOW }).days["2026-11-03"].u["claude-haiku-4-5"][1], 110);
+});
+
+test("synthetic replies, damaged lines, links to nothing and unpriced models are handled", async () => {
+  const { cfg } = newConfig();
+  writeLines(mainFile(cfg, "p", "s"), [
+    "{ this is not json \"type\":\"assistant\"",
+    promptLine(ts(11, 3, 9), "u1"),
+    replyLine(ts(11, 3, 9, 0, 1), "syn", "<synthetic>", { input: 9, output: 9 }),
+    replyLine(ts(11, 3, 9, 0, 5), "fut", "claude-future-9", { input: 10, output: 20 }),
+    replyLine(ts(11, 3, 9, 0, 6), "odd", "Weird Model!", { input: 1, output: 2 }),
+  ]);
+  const day = buildPast(await scan(cfg), { now: NOW }).days["2026-11-03"];
+  assert.deepEqual(Object.keys(day.u), ["claude-future-9", "other"]);
+  assert.equal(day.u["claude-future-9"][5], 0, "no price, no cost");
+  assert.equal(day.v, 0);
+});
+
+test("at most 12 named models a day, then other: as the module keeps them", async () => {
+  const { cfg } = newConfig();
+  const lines = [promptLine(ts(11, 6, 9), "u1")];
+  for (let i = 1; i <= 15; i++) lines.push(replyLine(ts(11, 6, 9, i), `m${i}`, `claude-test-${i}`, { input: i, output: i }));
+  lines.push(replyLine(ts(11, 6, 10), "big", "claude-opus-4-8", { input: 1000, output: 1000 }));
+  writeLines(mainFile(cfg, "p", "s"), lines);
+  const day = buildPast(await scan(cfg), { now: NOW }).days["2026-11-06"];
+  const ids = Object.keys(day.u);
+  assert.equal(ids.length, DAY_MODELS + 1);
+  assert.equal(ids[ids.length - 1], "other", "other is the last key, so the module's daysOf keeps it");
+  assert.ok(ids.includes("claude-opus-4-8"));
+  assert.equal(Object.values(day.u).reduce((n, r) => n + r[0], 0), 16, "no request is lost");
+});
+
+test("the favorite model: most requests; a tie goes to the higher cost, as the card does", () => {
+  const row = (r, usd) => [r, 0, 0, 0, 0, usd];
+  const h = new Array(24).fill(0);
+  const days = { "2026-11-03": { m: 0, h, u: { "claude-aaa": row(2, 1), "claude-zzz": row(2, 5), "claude-mmm": row(1, 100) }, v: 0 } };
+  assert.equal(summarize(days, {}, NOW).favorite, "claude-zzz");
+  days["2026-11-03"].u["claude-aaa"] = row(2, 5);
+  assert.equal(summarize(days, {}, NOW).favorite, "claude-aaa", "equal in both: the name");
+});
+
+test("history older than the 27 weeks the mod keeps is dropped", async () => {
+  const { cfg } = newConfig();
+  writeLines(mainFile(cfg, "p", "old"), [promptLine(ts(4, 1, 9), "u1"), replyLine(ts(4, 1, 9, 0, 5), "m1", "claude-opus-4-8", { input: 5 })]);
+  const built = buildPast(await scan(cfg), { now: NOW });
+  assert.deepEqual(built.days, {});
+  assert.deepEqual(built.starts, {});
+});
+
+// ---------- Anti-double-counting ----------
+
+test("a session already in the store as stats:<id> is skipped; a copy of its lines in a session that is not skipped is history", async () => {
+  const { cfg, file } = newConfig({ "stats:sess-1": { v: 1, at: NOW, start: "2026-12-09", days: { "2026-12-09": { m: 1, h: new Array(24).fill(0).map((_, i) => (i === 11 ? 1 : 0)), u: {}, v: 0 } } } });
+  simpleHistory(cfg);
+  writeLines(mainFile(cfg, "proj-a", "sess-fork"), [replyLine(ts(11, 3, 10, 0, 7), "msg-1", "claude-opus-4-8", { input: 100, output: 400, read: 20000, write: 3000, w1: 1000 })]);
+  const r = await run(["--claude-dir", cfg]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /1 counted live/);
+  // Dry run: read the plan through the pieces to look at the days.
+  const store = JSON.parse(fs.readFileSync(file, "utf8"));
+  const p = await plan({ configDir: cfg, storeText: fs.readFileSync(file, "utf8"), store, now: NOW });
+  // sess-1's own prompt, its other reply and its start are left out; msg-1, which sess-fork also holds, is history of sess-fork.
+  const day = p.past.days["2026-11-03"];
+  assert.equal(day.m, 1, "only the copied reply");
+  assert.deepEqual(Object.keys(day.u), ["claude-opus-4-8"]);
+  assert.equal(day.u["claude-opus-4-8"][0], 1);
+  assert.equal(p.past.days["2026-11-04"].m, 2, "sess-2 is counted");
+  assert.deepEqual(p.past.starts, { "2026-11-03": 1, "2026-11-04": 1 }, "sess-fork starts there; sess-1 does not count");
+});
+
+test("a copy of a skipped session's lines is skipped when every copy sits in a skipped session, in any file order", async () => {
+  const live = (id) => ({ [`stats:${id}`]: { v: 1, at: NOW, start: "2026-12-09", days: { "2026-12-09": { m: 1, h: new Array(24).fill(0).map((_, i) => (i === 11 ? 1 : 0)), u: {}, v: 0 } } } });
+  for (const names of [["aa-live", "zz-live", "mm-free"], ["zz-live", "aa-live", "aa-free"]]) {
+    const { cfg, file } = newConfig({ ...live(names[0]), ...live(names[1]) });
+    const lines = [promptLine(ts(11, 10, 9), "cu1"), replyLine(ts(11, 10, 9, 0, 5), "copied", "claude-opus-4-8", { input: 7 })];
+    writeLines(mainFile(cfg, "p", names[0]), lines);
+    writeLines(mainFile(cfg, "p", names[1]), lines);
+    const store = JSON.parse(fs.readFileSync(file, "utf8"));
+    let p = await plan({ configDir: cfg, storeText: fs.readFileSync(file, "utf8"), store, now: NOW });
+    assert.deepEqual(p.past.days, {}, "both copies are in skipped sessions");
+    writeLines(mainFile(cfg, "p", names[2]), lines);
+    p = await plan({ configDir: cfg, storeText: fs.readFileSync(file, "utf8"), store, now: NOW });
+    assert.equal(p.past.days["2026-11-10"].m, 2, "a third copy in a session that is not skipped brings it back, once");
+    assert.deepEqual(p.past.starts, { "2026-11-10": 1 });
+  }
+});
+
+test("a session already folded into stats-past.ids is skipped", async () => {
+  const { cfg, file } = newConfig({ "stats-past": { v: 1, ids: [["stats:sess-2", NOW - 1000]], starts: {}, days: {} } });
+  simpleHistory(cfg);
+  const store = JSON.parse(fs.readFileSync(file, "utf8"));
+  const p = await plan({ configDir: cfg, storeText: fs.readFileSync(file, "utf8"), store, now: NOW });
+  assert.equal(p.past.days["2026-11-04"], undefined);
+  assert.ok(p.past.days["2026-11-03"]);
+  assert.equal(p.skippedBy.folded, 1);
+  assert.deepEqual(p.past.ids.map((x) => x[0]), ["stats:sess-2", MARKER], "its ids kept, the marker last");
+});
+
+test("messages at or after the earliest live time are skipped", async () => {
+  const hours = new Array(24).fill(0);
+  hours[12] = 2;
+  const live = { v: 1, at: NOW, start: "2026-12-01", days: { "2026-12-01": { m: 2, h: hours, u: {}, v: 0 } } };
+  const store = { "stats:live-1": live };
+  assert.equal(earliestLive(store, true), new Date(2026, 11, 1, 12).getTime(), "the first hour with a message");
+  const { cfg } = newConfig(store);
+  writeLines(mainFile(cfg, "p", "old-session"), [
+    promptLine(ts(12, 1, 11, 40), "u1"),
+    replyLine(ts(12, 1, 11, 59, 59), "before", "claude-sonnet-4-6", { input: 1, output: 1 }),
+    promptLine(ts(12, 1, 12, 0, 0), "u2"),
+    replyLine(ts(12, 1, 12, 0, 0), "at", "claude-sonnet-4-6", { input: 7, output: 7 }),
+    replyLine(ts(12, 1, 15, 0, 0), "after", "claude-sonnet-4-6", { input: 7, output: 7 }),
+    replyLine(ts(12, 2, 9, 0, 0), "next-day", "claude-sonnet-4-6", { input: 7, output: 7 }),
+  ]);
+  const built = buildPast(await scan(cfg), { now: NOW, floor: earliestLive(store, true) });
+  assert.equal(built.counted.responses, 1);
+  assert.equal(built.days["2026-12-01"].u["claude-sonnet-4-6"][0], 1);
+  assert.equal(built.days["2026-12-01"].u["claude-sonnet-4-6"][1], 1);
+  assert.equal(built.left.atOrAfterLive, 3);
+});
+
+test("the live time comes from a day key alone, and from stats-past only before an import", () => {
+  assert.equal(earliestLive({ "stats:a": { v: 1, at: 1, start: "2026-12-03", days: {} } }, true), new Date(2026, 11, 3, 0).getTime());
+  assert.equal(earliestLive({}, true), Infinity);
+  const h = new Array(24).fill(0);
+  h[8] = 1;
+  const past = { "stats-past": { v: 1, ids: [], starts: {}, days: { "2026-11-20": { m: 1, h, u: {}, v: 0 } } } };
+  assert.equal(earliestLive(past, true), new Date(2026, 10, 20, 8).getTime());
+  assert.equal(earliestLive(past, false), Infinity, "after an import those days are history, not live counts");
+  // A later entry never pulls the time back to the start of its day.
+  const hh = (i) => new Array(24).fill(0).map((_, x) => (x === i ? 1 : 0));
+  const two = {
+    "stats:a": { v: 1, at: 1, start: "2026-12-09", days: { "2026-12-09": { m: 1, h: hh(12), u: {}, v: 0 } } },
+    "stats:b": { v: 1, at: 1, start: "2026-12-09", days: { "2026-12-09": { m: 1, h: hh(14), u: {}, v: 0 } } },
+  };
+  assert.equal(earliestLive(two, true), new Date(2026, 11, 9, 12).getTime());
+  const usageOnly = { "stats:a": { v: 1, at: 1, start: "2026-12-05", days: { "2026-12-05": { m: 0, h: new Array(24).fill(0), u: { x: [1, 0, 0, 0, 0, 0] }, v: 0 } } } };
+  assert.equal(earliestLive(usageOnly, true), new Date(2026, 11, 5, 0).getTime());
+});
+
+test("after the marker has aged out of stats-past.ids, the days of stats-past still keep a second import out", async () => {
+  const h = new Array(24).fill(0);
+  h[10] = 3;
+  // An earlier import's days, folded sessions after it, and no marker any more (the module keeps the last 400 ids).
+  const past = { v: 1, ids: [["stats:later-1", NOW - 1000]], starts: { "2026-11-03": 1 }, days: { "2026-11-03": { m: 3, h, u: {}, v: 0 } } };
+  const { cfg, file } = newConfig({ "stats-past": past });
+  simpleHistory(cfg);
+  const store = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(earliestLive(store, true), new Date(2026, 10, 3, 10).getTime());
+  const p = await plan({ configDir: cfg, storeText: fs.readFileSync(file, "utf8"), store, now: NOW });
+  assert.equal(p.marker, false);
+  assert.deepEqual(p.built.days, {}, "everything in simpleHistory is at or after that floor");
+  assert.equal(p.built.left.atOrAfterLive > 0, true);
+});
+
+// ---------- Dry run and apply ----------
+
+test("a dry run writes nothing: store bytes and mtime unchanged, no backup, no temp file", async () => {
+  const { cfg, file } = newConfig({ prefs: { a: 1 } });
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  const names = fs.readdirSync(path.dirname(file));
+  for (const argv of [["--claude-dir", cfg], ["--claude-dir", cfg, "--dry-run"]]) {
+    const r = await run(argv);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /Dry run: nothing written/);
+    assert.match(r.out, /Total tokens/);
+    assert.match(r.out, /Favorite model/);
+    assert.ok(r.out.includes(file), "names the store it would update");
+  }
+  const after = snapshot(file);
+  assert.equal(after.text, before.text);
+  assert.equal(after.mtime, before.mtime);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), names);
+});
+
+test("--apply without --confirm-closed refuses and says why", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  const r = await run(["--claude-dir", cfg, "--apply"]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--confirm-closed/);
+  assert.match(r.err, /rewrites/);
+  assert.equal(snapshot(file).text, before.text);
+  assert.equal(fs.readdirSync(path.dirname(file)).length, 1);
+});
+
+test("--apply --confirm-closed writes a .bak and the result, atomically", async () => {
+  const original = { prefs: { keep: "me" }, "turns:abc": { n: 1 }, "stats:live-1": { v: 1, at: NOW, start: "2026-12-09", days: { "2026-12-09": { m: 1, h: new Array(24).fill(0), u: { "claude-opus-4-8": [1, 1, 1, 1, 1, 0.5] }, v: 0 } } } };
+  const { cfg, file } = newConfig(original);
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(r.code, 0, r.err);
+  const names = fs.readdirSync(path.dirname(file));
+  const baks = names.filter((n) => n.endsWith(".bak"));
+  assert.equal(baks.length, 1);
+  assert.equal(fs.readFileSync(path.join(path.dirname(file), baks[0]), "utf8"), before.text, "the backup is the original, byte for byte");
+  assert.ok(r.out.includes(path.join(path.dirname(file), baks[0])), "prints the backup path");
+  assert.equal(names.length, 2, "no temp file left behind");
+  const written = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual({ ...written, "stats-past": undefined }, { ...original, "stats-past": undefined }, "every other key untouched");
+  assert.equal(written["stats-past"].v, 1);
+  assert.deepEqual(written["stats-past"].ids.map((x) => x[0]), [MARKER]);
+  assert.equal(written["stats-past"].ids[0][1], NOW);
+  assert.ok(written["stats-past"].days["2026-11-03"]);
+  assert.ok(fs.readFileSync(file, "utf8").startsWith('{\n  "'), "indented as the mod writes it");
+  assert.ok(fs.readFileSync(file, "utf8").endsWith("}\n"));
+  assert.doesNotThrow(() => validatePast(written["stats-past"]));
+});
+
+test("a second --apply refuses (marker); --force allows it", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const first = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(first.code, 0, first.err);
+  const afterFirst = snapshot(file);
+  const second = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(second.code, 1);
+  assert.match(second.out, /already records an import/);
+  assert.equal(snapshot(file).text, afterFirst.text);
+  const dry = await run(["--claude-dir", cfg]);
+  assert.equal(dry.code, 0);
+  assert.match(dry.out, /already records an import/);
+  const forced = await run(["--claude-dir", cfg, "--apply", "--confirm-closed", "--force"], { now: NOW + 5 });
+  assert.equal(forced.code, 0, forced.err);
+  assert.match(forced.out, /counted again/);
+  const written = JSON.parse(fs.readFileSync(file, "utf8"))["stats-past"];
+  assert.equal(written.ids.filter((x) => x[0] === MARKER).length, 1, "one marker");
+  assert.equal(written.days["2026-11-04"].m, 4, "counted twice, as --force warns");
+  assert.equal(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith(".bak")).length, 2, "each apply keeps its own backup");
+});
+
+test("an import merges with the stats-past the mod already holds", async () => {
+  const h = new Array(24).fill(0);
+  h[9] = 1;
+  // The mod folded a live session on 2026-12-08, so live counting began that day (09:00): history stops there.
+  const existing = { v: 1, ids: [["stats:folded-1", NOW - 5000]], starts: { "2026-12-08": 1 }, days: { "2026-12-08": { m: 1, h, u: { "claude-haiku-4-5": [1, 1, 1, 1, 1, 1] }, v: 0.5 } } };
+  const { cfg, file } = newConfig({ "stats-past": existing });
+  simpleHistory(cfg);
+  writeLines(mainFile(cfg, "proj-a", "late"), [promptLine(ts(12, 8, 8, 30), "ul"), replyLine(ts(12, 8, 8, 31), "ml", "claude-haiku-4-5", { input: 1 }), replyLine(ts(12, 8, 9, 30), "ml2", "claude-haiku-4-5", { input: 1 })]);
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(r.code, 0, r.err);
+  const past = JSON.parse(fs.readFileSync(file, "utf8"))["stats-past"];
+  assert.deepEqual(past.ids.map((x) => x[0]), ["stats:folded-1", MARKER]);
+  assert.equal(past.starts["2026-12-08"], 2, "the folded session's start and the imported session's");
+  assert.equal(past.days["2026-12-08"].m, 3, "1 folded + the imported prompt and the reply before 09:00");
+  assert.equal(past.days["2026-12-08"].u["claude-haiku-4-5"][0], 2);
+  assert.ok(past.days["2026-11-03"] && past.days["2026-11-04"]);
+});
+
+test("mergePast adds days and starts, keeps ids, and caps models", () => {
+  const row = (n) => [n, n, n, n, n, n];
+  const h = new Array(24).fill(0);
+  h[1] = 1;
+  const existing = { v: 1, ids: [["stats:x", 1], [MARKER, 2]], starts: { "2026-11-04": 2 }, days: { "2026-11-04": { m: 1, h, u: { "claude-a": row(1), "claude-b": row(2), "claude-c": row(3), "claude-d": row(4), "claude-e": row(5), "claude-f": row(6) }, v: 1 } } };
+  const dayU = {};
+  for (const id of ["claude-a", "claude-g", "claude-h", "claude-i", "claude-j", "claude-k", "claude-l", "claude-m"]) dayU[id] = row(1);
+  const built = { days: { "2026-11-04": { m: 2, h: h.slice(), u: dayU, v: 2 } }, starts: { "2026-11-04": 1 } };
+  const merged = mergePast(existing, built, NOW);
+  assert.deepEqual(merged.ids, [["stats:x", 1], [MARKER, NOW]], "one marker, last");
+  assert.equal(merged.starts["2026-11-04"], 3);
+  const d = merged.days["2026-11-04"];
+  assert.equal(d.m, 3);
+  assert.equal(d.h[1], 2);
+  assert.equal(d.v, 3);
+  assert.equal(Object.keys(d.u).length, DAY_MODELS + 1, "12 named models and other");
+  assert.equal(Object.keys(d.u).pop(), "other");
+  assert.deepEqual(d.u["claude-a"], row(2));
+  assert.equal(Object.values(d.u).reduce((n, r) => n + r[0], 0), 21 + 8, "no request is lost to the cap");
+  validatePast(merged);
+});
+
+test("mergePast leaves a day the module wrote (12 named models and other) as it is", () => {
+  const row = (n) => [n, n, n, n, n, n];
+  const u = {};
+  for (let i = 1; i <= DAY_MODELS; i++) u[`claude-m${String(i).padStart(2, "0")}`] = row(i);
+  u.other = row(99);
+  const existing = { v: 1, ids: [], starts: {}, days: { "2026-11-04": { m: 1, h: new Array(24).fill(0), u, v: 0 } } };
+  const merged = mergePast(existing, { days: {}, starts: {} }, NOW);
+  assert.deepEqual(merged.days["2026-11-04"].u, u);
+  validatePast(merged);
+});
+
+test("nothing from a transcript but numbers, day keys and model ids reaches the store", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  writeLines(mainFile(cfg, "p", "leaky"), [
+    promptLine(ts(11, 5, 9), "u1", `${PROMPT} ${TOOL_PATH}`),
+    replyLine(ts(11, 5, 9, 0, 2), "k1", "claude-opus-4-8", { input: 3, output: 3 }, { block: toolUseBlock }),
+    toolResultLine(ts(11, 5, 9, 0, 3), "u2"),
+    replyLine(ts(11, 5, 9, 0, 4), "k2", "claude-opus-4-8", { input: 3, output: 3 }, { block: { type: "text", text: `${REPLY} ${WIN_PATH}` } }),
+  ]);
+  writeLines(subFile(cfg, "p", "leaky", "x"), [replyLine(ts(11, 5, 9, 0, 5), "k3", "claude-haiku-4-5", { input: 1 }, { sidechain: true, block: { type: "text", text: PROMPT } })]);
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(r.code, 0, r.err);
+  const text = fs.readFileSync(file, "utf8");
+  for (const m of MARKERS) assert.ok(!text.includes(m), `${m} must not be in the store`);
+  assert.ok(!r.out.includes(PROMPT) && !r.out.includes("PLANTED-FILE-PATH"), "nor in the output");
+  const past = JSON.parse(text)["stats-past"];
+  const allowed = /^(v|ids|starts|days|m|h|u|\d+|\d{4}-\d\d-\d\d|stats:backfill-v1|[a-z0-9][a-z0-9._-]{0,63})$/;
+  for (const s of strings(past)) assert.match(s, allowed);
+});
+
+// ---------- Validation ----------
+
+function goodPast() {
+  const h = new Array(24).fill(0);
+  h[3] = 1;
+  return { v: 1, ids: [[MARKER, NOW]], starts: { "2026-11-03": 1 }, days: { "2026-11-03": { m: 1, h, u: { "claude-opus-4-8": [1, 2, 3, 4, 5, 0.5] }, v: 0.1 } } };
+}
+
+test("validation accepts a good payload and rejects a string, NaN or other bad leaf", () => {
+  assert.doesNotThrow(() => validatePast(goodPast()));
+  const bad = (edit, label) => {
+    const p = goodPast();
+    edit(p);
+    assert.throws(() => validatePast(p), /not valid/, label);
+  };
+  bad((p) => (p.days["2026-11-03"].u["claude-opus-4-8"][2] = "hello"), "string in a row");
+  bad((p) => (p.days["2026-11-03"].u["claude-opus-4-8"][2] = NaN), "NaN in a row");
+  bad((p) => (p.days["2026-11-03"].u["claude-opus-4-8"][2] = Infinity), "Infinity");
+  bad((p) => (p.days["2026-11-03"].u["claude-opus-4-8"][2] = -1), "negative");
+  bad((p) => (p.days["2026-11-03"].m = "5"), "string m");
+  bad((p) => (p.days["2026-11-03"].h[5] = "x"), "string hour");
+  bad((p) => p.days["2026-11-03"].h.pop(), "short hours");
+  bad((p) => (p.days["2026-11-03"].extra = 1), "extra day key");
+  bad((p) => (p.extra = 1), "extra top key");
+  bad((p) => (p.v = 2), "version");
+  bad((p) => (p.starts["2026-11-03"] = "1"), "string start");
+  bad((p) => (p.starts["Nov 3"] = 1), "starts key");
+  bad((p) => (p.days["yesterday"] = p.days["2026-11-03"]), "day key");
+  bad((p) => (p.days["2026-11-03"].u["Bad Model"] = [0, 0, 0, 0, 0, 0]), "model key");
+  bad((p) => (p.days["2026-11-03"].u.constructor = [0, 0, 0, 0, 0, 0]), "constructor as a model key");
+  bad((p) => (p.days["2026-11-03"].u["claude-opus-4-8"].push(1)), "long row");
+  bad((p) => p.ids.push(["my secret prompt", 1]), "free text as an id");
+  bad((p) => p.ids.push(["stats:ok", "1"]), "string time in an id");
+  bad((p) => p.ids.push(["stats:" + "x".repeat(115), 1]), "an id over 120 characters");
+  assert.doesNotThrow(() => {
+    const p = goodPast();
+    p.ids.push(["stats:session_with/other.chars", 1]);
+    validatePast(p);
+  }, "an id the module keeps (any stats: string up to 120 characters)");
+  bad((p) => (p.days["2026-11-03"].v = 1e16), "above the module's cap");
+  bad((p) => {
+    for (let i = 0; i < DAY_MODELS + 1; i++) p.days["2026-11-03"].u[`claude-m-${i}`] = [0, 0, 0, 0, 0, 0];
+  }, "more than 12 models");
+  const twelve = (p) => {
+    for (let i = 0; i < DAY_MODELS - 1; i++) p.days["2026-11-03"].u[`claude-m-${String(i).padStart(2, "0")}`] = [0, 0, 0, 0, 0, 0];
+  };
+  const withOther = goodPast();
+  twelve(withOther);
+  withOther.days["2026-11-03"].u.other = [0, 0, 0, 0, 0, 0];
+  assert.doesNotThrow(() => validatePast(withOther), "12 named models and other is what the module keeps");
+  const otherFirst = goodPast();
+  otherFirst.days["2026-11-03"] = { ...otherFirst.days["2026-11-03"], u: { other: [0, 0, 0, 0, 0, 0], ...otherFirst.days["2026-11-03"].u } };
+  twelve(otherFirst);
+  assert.throws(() => validatePast(otherFirst), /not the last/, "other must come after the named models");
+});
+
+test("what is written survives the importer's copy of the module's cleaner unchanged (the card test runs the real one)", async () => {
+  const { cfg } = newConfig();
+  simpleHistory(cfg);
+  const built = buildPast(await scan(cfg), { now: NOW });
+  const past = mergePast(undefined, built, NOW);
+  assert.deepEqual(cleanPast(JSON.parse(JSON.stringify(past)), daysBack(NOW, 189)), { ids: past.ids, starts: past.starts, days: past.days });
+});
+
+test("a store over 4 MiB is refused", () => {
+  assert.doesNotThrow(() => checkSize("x".repeat(1000)));
+  assert.throws(() => checkSize("x".repeat(4 * 1024 * 1024)), /4 MiB/);
+});
+
+// ---------- Finding the store ----------
+
+test("no store: a clear message, a non-zero exit, nothing created", async () => {
+  const cfg = tmp();
+  fs.mkdirSync(path.join(cfg, "projects"));
+  const before = fs.readdirSync(cfg);
+  const r = await run(["--claude-dir", cfg]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Launch Claude Code once with the token-usage-hub plugin loaded/);
+  assert.match(r.err, /node scripts\/init\.mjs/);
+  assert.deepEqual(fs.readdirSync(cfg), before, "no plugins folder was created");
+  const apply = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(apply.code, 1);
+  assert.deepEqual(fs.readdirSync(cfg), before);
+  const missing = await run(["--claude-dir", path.join(cfg, "nope")]);
+  assert.equal(missing.code, 1);
+  assert.equal(fs.existsSync(path.join(cfg, "nope")), false);
+});
+
+test("CLAUDE_CONFIG_DIR is honored, and --claude-dir wins over it", async () => {
+  const a = newConfig({}, "token-usage-hub_market-111.json");
+  const b = newConfig({}, "token-usage-hub_market-222.json");
+  simpleHistory(a.cfg);
+  const viaEnv = await run([], { env: { CLAUDE_CONFIG_DIR: a.cfg } });
+  assert.equal(viaEnv.code, 0, viaEnv.err);
+  assert.ok(viaEnv.out.includes(a.file));
+  const flagWins = await run(["--claude-dir", b.cfg], { env: { CLAUDE_CONFIG_DIR: a.cfg } });
+  assert.ok(flagWins.out.includes(b.file));
+  const empty = await run([], { env: { CLAUDE_CONFIG_DIR: "" } });
+  assert.equal(empty.code, 1, "an empty value falls back to ~/.claude (here a folder that does not exist)");
+});
+
+test("several stores: they are listed and --store is required", async () => {
+  const one = newConfig({}, "token-usage-hub_token-usage-hub-local-aaa.json");
+  const two = path.join(path.dirname(one.file), "token-usage-hub_acme-market-bbb.json");
+  fs.writeFileSync(two, "{}\n");
+  fs.writeFileSync(path.join(path.dirname(one.file), "other-plugin_x.json"), "{}");
+  simpleHistory(one.cfg);
+  assert.equal(findStores(one.cfg).length, 2);
+  const r = await run(["--claude-dir", one.cfg]);
+  assert.equal(r.code, 1);
+  assert.ok(r.err.includes(one.file) && r.err.includes(two));
+  assert.match(r.err, /--store/);
+  assert.equal(fs.readFileSync(two, "utf8"), "{}\n");
+  const ok = await run(["--claude-dir", one.cfg, "--store", two]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.ok(ok.out.includes(two));
+});
+
+test("--store must be a token-usage-hub store, not any JSON file", async () => {
+  const { cfg } = newConfig();
+  simpleHistory(cfg);
+  const settings = path.join(cfg, "settings.json");
+  fs.writeFileSync(settings, JSON.stringify({ theme: "dark" }));
+  const before = fs.readFileSync(settings, "utf8");
+  const r = await run(["--claude-dir", cfg, "--store", settings, "--apply", "--confirm-closed"]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /does not look like a token-usage-hub store/);
+  assert.equal(fs.readFileSync(settings, "utf8"), before);
+  assert.deepEqual(fs.readdirSync(cfg).filter((n) => n.endsWith(".bak")), []);
+  assert.equal(looksLikeStore("x/token-usage-hub_a-1.json", {}), true);
+  assert.equal(looksLikeStore("x/renamed.json", { "stats-past": {} }), true);
+  assert.equal(looksLikeStore("x/renamed.json", { "stats:abc": {} }), true);
+  assert.equal(looksLikeStore("x/settings.json", { prefs: {} }), false);
+});
+
+test("the command suggested after a preview keeps --claude-dir, --store and --force, with paths quoted", async () => {
+  assert.equal(commandFor({ claudeDir: "", store: "", force: false }, "--apply", "--confirm-closed"), "node scripts/init.mjs --apply --confirm-closed");
+  assert.equal(commandFor({ claudeDir: "/a b/c", store: "/s/t.json", force: true }, "--apply", "--confirm-closed"), 'node scripts/init.mjs --claude-dir "/a b/c" --store /s/t.json --apply --confirm-closed --force');
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const r = await run(["--claude-dir", cfg, "--store", file]);
+  assert.ok(r.out.includes(`--claude-dir ${cfg.includes(" ") ? `"${cfg}"` : cfg}`) && r.out.includes("--apply --confirm-closed"), r.out);
+  const noStore = await run(["--claude-dir", path.join(cfg, "nope")]);
+  assert.ok(noStore.err.includes("re-run: node scripts/init.mjs --claude-dir"), noStore.err);
+  const refused = await run(["--claude-dir", cfg, "--apply"]);
+  assert.ok(refused.err.includes("--claude-dir"), "the refusal names the full command");
+  await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  const forced = await run(["--claude-dir", cfg, "--force"]);
+  assert.ok(forced.out.includes("--apply --confirm-closed --force"), "a preview made with --force suggests --force");
+});
+
+test("a missing transcripts folder is said so", async () => {
+  const { cfg } = newConfig();
+  fs.rmSync(path.join(cfg, "projects"), { recursive: true });
+  const r = await run(["--claude-dir", cfg]);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /No transcripts folder at .*projects/);
+});
+
+test("when the write fails the backup is named and nothing is lost", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  // A folder where the temp file would go makes the write fail after the backup was made.
+  fs.mkdirSync(`${file}.init-tmp-${process.pid}`);
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /could not write the store/);
+  assert.match(r.err, /A backup was saved: .*.bak/);
+  assert.equal(snapshot(file).text, before.text);
+});
+
+test("the option parser: values, equals form, unknown options, help", async () => {
+  assert.deepEqual(parseArgs(["--claude-dir=/x", "--store", "/y", "--apply", "--confirm-closed"]).errors, []);
+  assert.ok(parseArgs(["--bogus"]).errors.length);
+  assert.ok(parseArgs(["--store"]).errors.length);
+  assert.ok(parseArgs(["--store", "--apply"]).errors.length);
+  assert.ok(parseArgs(["--apply", "--dry-run"]).errors.length);
+  const help = await run(["--help"]);
+  assert.equal(help.code, 0);
+  assert.match(help.out, /--confirm-closed/);
+  const bad = await run(["--nope"]);
+  assert.equal(bad.code, 2);
+});
+
+test("the script keeps to its rules: only fs, path, os, readline and url; no network, programs or eval", () => {
+  const text = fs.readFileSync(path.join(HERE, "init.mjs"), "utf8");
+  const code = text.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  const imports = [...code.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(imports, ["node:fs", "node:os", "node:path", "node:readline", "node:url"]);
+  const banned = [["fe", "tch\\s*\\("], ["child", "_process"], ["ev", "al\\s*\\("], ["new Fun", "ction"], ["https?", ":\\/\\/"], ["\\bim", "port\\s*\\("], ["requ", "ire\\s*\\("], ["spa", "wn"], ["ex", "ec(Sync|File)?\\s*\\("], ["node:", "(net|http|https|dns|tls|dgram)"], ["Web", "Socket"]];
+  for (const [a, b] of banned) assert.ok(!new RegExp(a + b).test(code), `no ${a}${b}`);
+  assert.ok(!text.includes("\r"), "LF line endings");
+});
+
+test("the audit's personal-path rule catches Windows paths written with one or two backslashes", () => {
+  const audit = fs.readFileSync(path.join(HERE, "audit.mjs"), "utf8");
+  const line = audit.split("\n").find((l) => l.includes('"personal path or identity"'));
+  const m = line.match(/, \/(.*)\/i\],$/);
+  assert.ok(m, "the rule is found in scripts/audit.mjs");
+  const re = new RegExp(m[1], "i");
+  for (const hit of ["C:\\Users\\x", "C:\\\\Users\\\\x", "C:/Users/x", "d:\\Users", "/home/x", "/Users/x"]) assert.ok(re.test(hit), `hits ${hit}`);
+  assert.ok(!re.test("nothing personal here"));
+});
+
+// ---------- Golden output ----------
+
+// A fixed synthetic history that exercises streaming, forks, subagents, caching tiers, an
+// unpriced model, an odd model name, the 12-model cap and the 27-week window.
+// `proj` renames the project folders (the session ids stay), to read the files in another order.
+function goldenHistory(cfg, proj = (p) => p) {
+  const mainFile = (c, p, s) => mainFileAt(c, proj(p), s);
+  const subFile = (c, p, s, a) => subFileAt(c, proj(p), s, a);
+  const big = { input: 400000, output: 1000, read: 0, write: 0 };
+  writeLines(mainFile(cfg, "proj-a", "session-1"), [
+    promptLine(ts(11, 3, 10, 0, 0), "g-u1"),
+    replyLine(ts(11, 3, 10, 0, 5), "g-m1", "claude-opus-4-8", { input: 100, output: 5, read: 20000, write: 3000, w1: 1000 }, { block: { type: "thinking", thinking: REPLY } }),
+    replyLine(ts(11, 3, 10, 0, 6), "g-m1", "claude-opus-4-8", { input: 100, output: 40, read: 20000, write: 3000, w1: 1000 }, { block: toolUseBlock }),
+    replyLine(ts(11, 3, 10, 0, 7), "g-m1", "claude-opus-4-8", { input: 100, output: 400, read: 20000, write: 3000, w1: 1000 }),
+    toolResultLine(ts(11, 3, 10, 0, 9), "g-u2"),
+    replyLine(ts(11, 3, 10, 1, 0), "g-m2", "claude-sonnet-4-6", { input: 10, output: 200, read: 30000, write: 500 }),
+    promptLine(ts(11, 3, 15, 30, 0), "g-u3"),
+    replyLine(ts(11, 3, 15, 30, 10), "g-m3", "claude-haiku-4-5", { input: 50, output: 60, read: 1000, write: 0 }),
+    promptLine(ts(11, 4, 9, 15, 0), "g-u4"),
+    { type: "user", uuid: "g-meta", timestamp: ts(11, 4, 9, 15, 1), isMeta: true, message: { role: "user", content: "meta" } },
+    { type: "user", uuid: "g-compact", timestamp: ts(11, 4, 9, 15, 2), isCompactSummary: true, message: { role: "user", content: "summary" } },
+    replyLine(ts(11, 4, 9, 15, 20), "g-m4", "us.anthropic.claude-sonnet-5-5-20260101-v1:0", { input: 20, output: 30, read: 4000, write: 100 }),
+    replyLine(ts(11, 4, 9, 15, 30), "g-syn", "<synthetic>", { input: 999, output: 999 }),
+  ]);
+  writeLines(subFile(cfg, "proj-a", "session-1", "a1"), [
+    replyLine(ts(11, 3, 10, 0, 30), "g-m5", "claude-haiku-4-5", { input: 2000, output: 700, read: 5000 }, { sidechain: true }),
+    replyLine(ts(11, 3, 10, 0, 40), "g-m6", "claude-future-9", { input: 10, output: 20 }, { sidechain: true }),
+  ]);
+  writeLines(mainFile(cfg, "proj-b", "session-2"), [
+    promptLine(ts(11, 3, 21, 45, 0), "g-u5"),
+    replyLine(ts(11, 3, 21, 45, 10), "g-m7", "Weird Model!", { input: 1, output: 2 }),
+    replyLine(ts(11, 3, 22, 5, 0), "g-m8", "claude-haiku-5-5", big),
+  ]);
+  writeLines(mainFile(cfg, "proj-b", "session-fork"), [
+    promptLine(ts(11, 3, 10, 0, 0), "g-u1"),
+    replyLine(ts(11, 3, 10, 0, 7), "g-m1", "claude-opus-4-8", { input: 100, output: 400, read: 20000, write: 3000, w1: 1000 }),
+    promptLine(ts(11, 5, 11, 0, 0), "g-u6"),
+    replyLine(ts(11, 5, 11, 0, 10), "g-m9", "claude-opus-5", { input: 300, output: 900, read: 10000, write: 2000, w1: 2000 }),
+  ]);
+  const many = [promptLine(ts(11, 6, 8, 0, 0), "g-u7")];
+  for (let i = 1; i <= 14; i++) many.push(replyLine(ts(11, 6, 8, i, 0), `g-many-${i}`, `claude-test-${String(i).padStart(2, "0")}`, { input: i * 10, output: i }));
+  many.push(replyLine(ts(11, 6, 9, 0, 0), "g-many-opus", "claude-opus-4-7", { input: 5000, output: 1000 }));
+  writeLines(mainFile(cfg, "proj-c", "session-many"), many);
+  writeLines(mainFile(cfg, "proj-c", "session-old"), [promptLine(ts(5, 1, 9), "g-u8"), replyLine(ts(5, 1, 9, 0, 5), "g-m10", "claude-opus-4-8", { input: 5 })]);
+}
+
+test("golden: init.mjs still produces tests/fixtures/init-stats-past.json exactly", async () => {
+  const { cfg } = newConfig();
+  goldenHistory(cfg);
+  const built = buildPast(await scan(cfg), { now: NOW });
+  const past = mergePast(undefined, built, NOW);
+  // The marker holds the time of the run, and NOW is local wall-clock time: fix it, so the file is the same in every time zone.
+  assert.deepEqual(past.ids, [[MARKER, NOW]]);
+  past.ids[0][1] = MARKER_TIME;
+  validatePast(past);
+  const text = JSON.stringify(past, null, 2) + "\n";
+  if (process.env.UPDATE_FIXTURE === "1") {
+    fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
+    fs.writeFileSync(FIXTURE, text);
+  }
+  assert.equal(text, fs.readFileSync(FIXTURE, "utf8"));
+  // Spot checks, so the fixture itself is known to be right.
+  assert.equal(past.days["2026-11-03"].m, 8, "session-1: u1,m1,m2,u3,m3; session-2: u5,m7,m8; the fork repeats u1 and m1");
+  assert.equal(Object.keys(past.days["2026-11-06"].u).length, DAY_MODELS + 1, "12 named models and other");
+  assert.equal(past.days["2026-05-01"], undefined);
+  assert.deepEqual(past.ids, [[MARKER, MARKER_TIME]]);
+  const s = summarize(past.days, past.starts, NOW);
+  assert.ok(s.tokens > 0 && s.sessions === 4);
+});
+
+test("the fixture inlined in tests/token-usage-hub.test.ts is the same as tests/fixtures/init-stats-past.json", () => {
+  // The mod's test kit loads code files only, so the card test carries the fixture as one line.
+  const source = fs.readFileSync(path.join(REPO, "tests", "token-usage-hub.test.ts"), "utf8");
+  const lines = source.split("\n").filter((l) => l.startsWith("const IMPORTED: any = "));
+  assert.equal(lines.length, 1, "exactly one inlined copy");
+  const inlined = JSON.parse(lines[0].slice("const IMPORTED: any = ".length).replace(/;$/, ""));
+  assert.deepEqual(inlined, JSON.parse(fs.readFileSync(FIXTURE, "utf8")));
+});
+
+test("the golden output is the same wherever the transcripts sit and in whatever order the files are read", async () => {
+  const a = newConfig();
+  const b = newConfig();
+  goldenHistory(a.cfg);
+  // The project folders swap places, so every file is read in a different order (and the copies of lines come in a different file first).
+  const swap = { "proj-a": "proj-z", "proj-b": "proj-y", "proj-c": "proj-a" };
+  goldenHistory(b.cfg, (p) => swap[p]);
+  const order = (cfg) => fs.readdirSync(path.join(cfg, "projects")).join(",");
+  assert.notEqual(order(a.cfg), order(b.cfg), "the project folders sort differently");
+  const run1 = mergePast(undefined, buildPast(await scan(a.cfg), { now: NOW }), NOW);
+  const run2 = mergePast(undefined, buildPast(await scan(b.cfg), { now: NOW }), NOW);
+  assert.equal(JSON.stringify(run1), JSON.stringify(run2));
+});

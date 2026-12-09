@@ -2341,3 +2341,88 @@ test("the heatmap spreads skewed days over all four blues: one huge day does not
   await ui.unmount();
   expect(w.ran).toEqual([]);
 });
+
+// ---------- v1.4.0: the history the importer writes ----------
+
+// The importer's golden output, tests/fixtures/init-stats-past.json, inlined on this one line
+// because the kit loads code files only. scripts/init.test.mjs parses this line and fails if it
+// differs from the fixture, so the two cannot drift.
+const IMPORTED: any = {"v":1,"ids":[["stats:backfill-v1",1796817600000]],"starts":{"2026-11-03":2,"2026-11-05":1,"2026-11-06":1},"days":{"2026-11-03":{"m":8,"h":[0,0,0,0,0,0,0,0,0,0,3,0,0,0,0,2,0,0,0,0,0,2,1,0],"u":{"claude-future-9":[1,10,20,0,0,0],"claude-haiku-4-5":[2,2050,760,6000,0,0.00645],"claude-haiku-5-5":[1,400000,1000,0,0,0.2025],"claude-opus-4-8":[1,100,400,20000,3000,0.043],"claude-sonnet-4-6":[1,10,200,30000,500,0.013905],"other":[1,1,2,0,0,0]},"v":0.1764},"2026-11-04":{"m":2,"h":[0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"u":{"claude-sonnet-5-5":[1,20,30,4000,100,0.00099]},"v":0.0076},"2026-11-05":{"m":2,"h":[0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0],"u":{"claude-opus-5":[1,300,900,10000,2000,0.049]},"v":0.045},"2026-11-06":{"m":16,"h":[0,0,0,0,0,0,0,0,15,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"u":{"claude-opus-4-7":[1,5000,1000,0,0,0.05],"claude-test-01":[1,10,1,0,0,0],"claude-test-02":[1,20,2,0,0,0],"claude-test-03":[1,30,3,0,0,0],"claude-test-04":[1,40,4,0,0,0],"claude-test-05":[1,50,5,0,0,0],"claude-test-06":[1,60,6,0,0,0],"claude-test-07":[1,70,7,0,0,0],"claude-test-08":[1,80,8,0,0,0],"claude-test-09":[1,90,9,0,0,0],"claude-test-10":[1,100,10,0,0,0],"claude-test-11":[1,110,11,0,0,0],"other":[3,390,39,0,0,0]},"v":0}}};
+
+const sumOf = (list: number[]) => list.reduce((a, b) => a + b, 0);
+
+test("imported history: the card shows the importer's stats-past entry exactly, on All and on the Models tab", async ($, on) => {
+  const w = world(on, { store: { "stats-past": IMPORTED } });
+  await start($, "desktop");
+  await measure($);
+  await hud($, "expand");
+  let ui = await band($, "desktop");
+  await ui.press({ key: "range-all" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  const days = Object.values<any>(IMPORTED.days);
+  // Computed from the fixture, not copied from the card.
+  const rows = days.flatMap((d) => Object.values<number[]>(d.u));
+  expect(sumOf(days.map((d) => d.m))).toBe(28);
+  expect(sumOf(Object.values<number>(IMPORTED.starts))).toBe(4);
+  expect(sumOf(rows.map((r) => r[1] + r[2] + r[3] + r[4]))).toBe(488_558);
+  expect(await tileOf(ui, "tokens")).toContain('"489k ≈ $0.37"');
+  expect(await tileOf(ui, "messages")).toContain(`"${sumOf(days.map((d) => d.m))}"`);
+  expect(await tileOf(ui, "sessions")).toContain(`"${sumOf(Object.values<number>(IMPORTED.starts))}"`);
+  expect(await tileOf(ui, "active")).toContain(`"${days.length}"`);
+  // The hour with the most messages, summed over the days.
+  const hourTotals = Array.from({ length: 24 }, (_, i) => sumOf(days.map((d) => d.h[i])));
+  expect(hourTotals.indexOf(Math.max(...hourTotals))).toBe(8);
+  expect(await tileOf(ui, "peak")).toContain('"8 AM"');
+  // The model with the most requests: the fixture's day of 15 models keeps 12 and folds 3 requests into "other", and an odd model name adds 1.
+  const requests: Record<string, number> = {};
+  for (const d of days) for (const [id, r] of Object.entries<number[]>(d.u)) requests[id] = (requests[id] ?? 0) + r[0];
+  expect(Object.entries(requests).sort((a, b) => b[1] - a[1])[0]).toEqual(["other", 4]);
+  expect(await tileOf(ui, "favorite")).toContain('"other"');
+  expect(await texts(ui)).not.toMatch(/NaN|undefined|Infinity/);
+  await ui.press({ key: "tab-models" });
+  await ui.unmount();
+  ui = await band($, "desktop");
+  const table = await texts(ui);
+  for (const word of ["Haiku 5.5", "Opus 4.7", "Opus 5", "Opus 4.8", "Sonnet 4.6", "Others"]) expect(table).toContain(word);
+  expect(table).toContain("Total spent ≈ $0.37 · saved ≈ $0.23 by the prompt cache");
+  expect(table).not.toMatch(/NaN|undefined|Infinity/);
+  await ui.unmount();
+  // Reading the history never writes it back, and the card never runs a command.
+  expect(w.writes["stats-past"]).toBeUndefined();
+  expect(w.deletes).toEqual([]);
+  expect(w.ran).toEqual([]);
+});
+
+test("imported history: a fold of another session keeps every imported day, start and the marker intact", async ($, on) => {
+  const old = { v: 1, at: NOW - 3 * DAY, start: dk(NOW - 3 * DAY), days: { [dk(NOW - 3 * DAY)]: { m: 7, h: hours(9, 7), u: { "claude-opus-5-5": [4, 10, 20, 300, 40, 0.2] }, v: 0 } } };
+  const w = world(on, { store: { "stats-past": IMPORTED, "stats:old": old } });
+  await start($, "desktop");
+  await measure($);
+  // A session idle two days folded into the entry the importer wrote.
+  expect(w.deletes).toContain("stats:old");
+  const past = JSON.parse(w.writes["stats-past"].at(-1) as string);
+  expect(Object.keys(past)).toEqual(["v", "ids", "starts", "days"]);
+  expect(past.v).toBe(1);
+  // The marker stays first, the folded session follows it.
+  expect(past.ids).toEqual([...IMPORTED.ids, ["stats:old", NOW - 3 * DAY]]);
+  expect(past.starts).toEqual({ ...IMPORTED.starts, [dk(NOW - 3 * DAY)]: 1 });
+  // Every imported day is as the importer wrote it; the folded day is the only addition.
+  expect(Object.keys(past.days).sort()).toEqual([...Object.keys(IMPORTED.days), dk(NOW - 3 * DAY)].sort());
+  for (const [k, d] of Object.entries(IMPORTED.days)) expect(past.days[k]).toEqual(d);
+  expect(past.days[dk(NOW - 3 * DAY)].m).toBe(7);
+  // The strings the entry holds: day keys, model ids and the marker, nothing else.
+  const strings: string[] = [];
+  (function walk(v: any) {
+    if (typeof v === "string") strings.push(v);
+    else if (v && typeof v === "object") for (const k of Object.keys(v)) (strings.push(k), walk(v[k]));
+  })(past);
+  for (const t of strings) expect(/^(v|ids|starts|days|m|h|u|\d+|\d{4}-\d\d-\d\d|claude-[a-z0-9._-]+|other|stats:[a-z0-9-]+)$/.test(t)).toBe(true);
+  await hud($, "expand");
+  const ui = await band($, "desktop");
+  // The imported 28 messages and 4 sessions, plus the folded 7 and 1.
+  expect(await tileOf(ui, "messages")).toContain('"35"');
+  expect(await tileOf(ui, "sessions")).toContain('"5"');
+  expect(await tileOf(ui, "active")).toContain('"5"');
+  await ui.unmount();
+});
