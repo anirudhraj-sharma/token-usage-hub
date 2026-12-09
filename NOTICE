@@ -16,8 +16,10 @@ pill, presets and a one-row layout when the chosen pills fit (v1.1.0); live
 mid-turn context, cache-bust, heavy-turn and effort insights (v1.1.0); the
 expanded card replaced by usage stats kept in the mod's own store: six tiles, a
 26-week heatmap, a book line and a models table (v1.2.0); a quieter look, with the
-switches in the card's Bars tab, flat tiles and hairline pill borders, slim segmented controls, with no Compact button: the mod is strictly read-only and runs no command (v1.3.0); the /hud command; the engine's own
-prompt-cache figures read first; English by default; /clear and /resume handled.
+switches in the card's Bars tab, flat tiles, hairline pill borders and slim
+segmented controls, and the manual compact control removed, so the mod runs no
+command (v1.3.0); the /hud command; the engine's own prompt-cache figures read
+first; English by default; /clear and /resume handled.
 
 The NOTICE of augiefra/claude-mods follows, unchanged.
 
