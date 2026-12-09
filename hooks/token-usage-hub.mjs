@@ -14,7 +14,9 @@
 //   removed (one display tick is left, alive only while the prompt cache is warm); the desktop
 //   pills, pictures and hover cards kept, their words in theme colours; a collapsed row and an
 //   expanded card, drawn with capsule bars in the desktop app; the desktop pills on two lines
-//   (context and limits; cache, cost, savings and models), with switches for the bottom ones;
+//   (context and limits; cache, cost, savings and models), or one when five or fewer are on and
+//   fit, with a switch for every pill and two presets; live mid-turn context; cache-bust,
+//   heavy-turn and effort insights kept in memory;
 //   a manual Compact button; the /hud command; the engine's own prompt-cache figures read
 //   first; English by default; /clear and /resume handled.
 //
@@ -48,11 +50,17 @@ import { atom, read, update } from "claude-code";
 // Per session, kept through a hot reload; written only by a press or by /hud.
 const isExpanded = atom({ plugin: "token-usage-hub", key: "expanded" }, false);
 const isHidden = atom({ plugin: "token-usage-hub", key: "hidden" }, false);
-// Which of the four bottom pills show (and the terminal row's matching parts). Kept across
-// sessions in the store under "prefs", as four booleans and nothing else; written only by a
-// press of the card's toggles or by /hud toggle.
-const PILL_NAMES = ["cache", "cost", "saved", "models"];
-const pillsShown = atom({ plugin: "token-usage-hub", key: "pills" }, { cache: true, cost: true, saved: true, models: true });
+// Which of the seven pills show (and the terminal row's matching parts). Kept across sessions in
+// the store under "prefs", as seven booleans and nothing else; written only by a press of the
+// card's switches or presets, or by /hud toggle and /hud preset.
+const PILL_NAMES = ["context", "fiveHour", "sevenDay", "cache", "cost", "saved", "models"];
+const pillsShown = atom({ plugin: "token-usage-hub", key: "pills" }, { context: true, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: true });
+// The words /hud toggle takes for each pill, and the presets.
+const PILL_WORDS = { context: "context", fiveHour: "5h", sevenDay: "7d", cache: "cache", cost: "cost", saved: "saved", models: "models" };
+const PRESETS = {
+  lean: { context: false, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: false },
+  all: { context: true, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: true },
+};
 
 // ---------- Language ----------
 
@@ -74,7 +82,7 @@ const TEXT = {
     expired: "expired",
     compacted: "compacted",
     missed: "missed",
-    causes: { model: "model changed", lapsed: "lapsed", prefix: "start changed" },
+    causes: { model: "model changed", lapsed: "lapsed", prefix: "start changed", compaction: "compaction" },
     underMinute: "< 1 min",
     cost: (usd) => (usd >= 100 ? `≈ $${Math.round(usd)}` : `≈ $${usd.toFixed(2)}`),
     weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
@@ -110,6 +118,12 @@ const TEXT = {
       missed: (share, cause, tokens, surcharge) =>
         `This message read only ${share} from the cache (${cause}): it wrote ${tokens} tokens again${surcharge ? `, ${surcharge} more than a message served by the cache` : ""}.`,
       compacted: "Compacted: the next message writes a new, smaller cache.",
+      coldCompact: (usd) => `Cache is cold — best moment to Compact before your next turn${usd ? ` (avoids ${usd} rewrite)` : ""}.`,
+      busts: (n, usd, cause) => `Cache busts: ${n}${usd ? ` · ${usd} rewritten` : ""}${cause ? ` · last: ${cause}` : ""}`,
+      heavy: (n, jump, usd) => [`⚠ Heavy turn: ${n} ${n === 1 ? "step" : "steps"}`, jump ? `+${jump}` : "", usd || ""].filter(Boolean).join(" · "),
+      byEffort: (list) => `By effort: ${list}`,
+      outputShare: (cost, tokens) => `Output & thinking: ${cost} of cost (${tokens} of tokens)`,
+      allOff: "Every pill is switched off: /hud preset all or the card's switches bring them back.",
     },
     agents: (n) => (n === 1 ? "1 agent" : `${n} agents`),
     agentsRunning: (running, n) => `${running} running · ${n}`,
@@ -133,7 +147,7 @@ const TEXT = {
     },
     hud: {
       title: "Token Usage Hub",
-      describe: "Show, hide, expand or collapse the usage HUD, or toggle its pills",
+      describe: "Show, hide, expand or collapse the usage HUD, toggle its pills, or pick a preset",
       contextLabel: "Context",
       limitNames: { five_hour: "5-hour", seven_day: "7-day", spend_limit: "Spend" },
       cacheLabel: "Prompt cache",
@@ -165,10 +179,13 @@ const TEXT = {
       expanded: "Usage HUD expanded.",
       collapsed: "Usage HUD collapsed.",
       visible: "Visible bars:",
-      pillNames: { cache: "Cache", cost: "Cost", saved: "Saved", models: "Models" },
+      pillNames: { context: "Context", fiveHour: "5h", sevenDay: "7d", cache: "Cache", cost: "Cost", saved: "Saved", models: "Models" },
+      presets: { lean: "Desktop lean", all: "All" },
+      presetSet: { lean: "Desktop lean: 5h · 7d · Cache · Cost · Saved shown; Context and Models hidden.", all: "All seven pills shown." },
+      lastPill: "At least one pill stays on: switch another one on first.",
       pillShown: (name) => `${name} pill shown.`,
       pillHidden: (name, key) => `${name} pill hidden. /hud toggle ${key} shows it again.`,
-      usage: "Usage: /hud [show | hide | expand | collapse | toggle cache|cost|saved|models]",
+      usage: "Usage: /hud [show | hide | expand | collapse | toggle context|5h|7d|cache|cost|saved|models | preset lean|all]",
       failed: "Usage HUD: the command failed.",
     },
   },
@@ -185,7 +202,7 @@ const TEXT = {
     expired: "expiré",
     compacted: "compacté",
     missed: "raté",
-    causes: { model: "modèle changé", lapsed: "délai dépassé", prefix: "début modifié" },
+    causes: { model: "modèle changé", lapsed: "délai dépassé", prefix: "début modifié", compaction: "compaction" },
     underMinute: "< 1 min",
     cost: (usd) => (usd >= 100 ? `≈ ${Math.round(usd)} $` : `≈ ${usd.toFixed(2).replace(".", ",")} $`),
     weekdays: ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."],
@@ -221,6 +238,12 @@ const TEXT = {
       missed: (share, cause, tokens, surcharge) =>
         `Ce message n'a lu que ${share} depuis le cache (${cause}) : il a réécrit ${tokens} tokens${surcharge ? `, ${surcharge} de plus qu'un message servi par le cache` : ""}.`,
       compacted: "Compacté : le prochain message écrira un cache neuf, plus petit.",
+      coldCompact: (usd) => `Le cache est froid : bon moment pour compacter avant le prochain tour${usd ? ` (évite une réécriture de ${usd})` : ""}.`,
+      busts: (n, usd, cause) => `Caches perdus : ${n}${usd ? ` · ${usd} réécrits` : ""}${cause ? ` · dernier : ${cause}` : ""}`,
+      heavy: (n, jump, usd) => [`⚠ Tour lourd : ${n} ${n === 1 ? "étape" : "étapes"}`, jump ? `+${jump}` : "", usd || ""].filter(Boolean).join(" · "),
+      byEffort: (list) => `Par effort : ${list}`,
+      outputShare: (cost, tokens) => `Sortie et réflexion : ${cost} du coût (${tokens} des tokens)`,
+      allOff: "Toutes les pastilles sont masquées : /hud preset all ou les interrupteurs de la carte les rétablissent.",
     },
     agents: (n) => (n === 1 ? "1 agent" : `${n} agents`),
     agentsRunning: (running, n) => `${running} en cours · ${n}`,
@@ -244,7 +267,7 @@ const TEXT = {
     },
     hud: {
       title: "Token Usage Hub",
-      describe: "Afficher, masquer, déplier ou replier le HUD d'usage, ou basculer ses pastilles",
+      describe: "Afficher, masquer, déplier ou replier le HUD d'usage, basculer ses pastilles, ou choisir un préréglage",
       contextLabel: "Contexte",
       limitNames: { five_hour: "5 h", seven_day: "7 jours", spend_limit: "Dépense" },
       cacheLabel: "Cache de prompt",
@@ -276,10 +299,13 @@ const TEXT = {
       expanded: "HUD d'usage déplié.",
       collapsed: "HUD d'usage replié.",
       visible: "Pastilles visibles :",
-      pillNames: { cache: "Cache", cost: "Coût", saved: "Économies", models: "Modèles" },
+      pillNames: { context: "Contexte", fiveHour: "5 h", sevenDay: "7 j", cache: "Cache", cost: "Coût", saved: "Économies", models: "Modèles" },
+      presets: { lean: "Bureau épuré", all: "Toutes" },
+      presetSet: { lean: "Bureau épuré : 5 h · 7 j · Cache · Coût · Économies affichées ; Contexte et Modèles masqués.", all: "Les sept pastilles sont affichées." },
+      lastPill: "Une pastille au moins reste affichée : affiches-en une autre d'abord.",
       pillShown: (name) => `Pastille ${name} affichée.`,
       pillHidden: (name, key) => `Pastille ${name} masquée. /hud toggle ${key} la réaffiche.`,
-      usage: "Usage : /hud [show | hide | expand | collapse | toggle cache|cost|saved|models]",
+      usage: "Usage : /hud [show | hide | expand | collapse | toggle context|5h|7d|cache|cost|saved|models | preset lean|all]",
       failed: "HUD d'usage : la commande a échoué.",
     },
   },
@@ -296,7 +322,7 @@ const TEXT = {
     expired: "истёк",
     compacted: "сжат",
     missed: "промах",
-    causes: { model: "смена модели", lapsed: "истёк срок", prefix: "изменилось начало" },
+    causes: { model: "смена модели", lapsed: "истёк срок", prefix: "изменилось начало", compaction: "сжатие" },
     underMinute: "< 1 мин",
     cost: (usd) => (usd >= 100 ? `≈ ${Math.round(usd)} $` : `≈ ${usd.toFixed(2).replace(".", ",")} $`),
     weekdays: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
@@ -332,6 +358,12 @@ const TEXT = {
       missed: (share, cause, tokens, surcharge) =>
         `Это сообщение прочитало из кэша только ${share} (${cause}): ${tokens} токенов записаны заново${surcharge ? `, на ${surcharge} дороже, чем сообщение из кэша` : ""}.`,
       compacted: "Сжато: следующее сообщение запишет новый, меньший кэш.",
+      coldCompact: (usd) => `Кэш остыл — лучший момент для сжатия перед следующим ходом${usd ? ` (без перезаписи на ${usd})` : ""}.`,
+      busts: (n, usd, cause) => `Сбросы кэша: ${n}${usd ? ` · перезаписано на ${usd}` : ""}${cause ? ` · последний: ${cause}` : ""}`,
+      heavy: (n, jump, usd) => [`⚠ Тяжёлый ход: ${n} ${plural(n, "шаг", "шага", "шагов")}`, jump ? `+${jump}` : "", usd || ""].filter(Boolean).join(" · "),
+      byEffort: (list) => `По усилию: ${list}`,
+      outputShare: (cost, tokens) => `Вывод и размышления: ${cost} стоимости (${tokens} токенов)`,
+      allOff: "Все плашки скрыты: /hud preset all или переключатели карточки вернут их.",
     },
     agents: (n) => `${n} ${plural(n, "агент", "агента", "агентов")}`,
     agentsRunning: (running, n) => `${running} в работе · ${n}`,
@@ -356,7 +388,7 @@ const TEXT = {
     },
     hud: {
       title: "Token Usage Hub",
-      describe: "Показать, скрыть, развернуть или свернуть панель расхода, или переключить её плашки",
+      describe: "Показать, скрыть, развернуть или свернуть панель расхода, переключить её плашки или выбрать набор",
       contextLabel: "Контекст",
       limitNames: { five_hour: "5 часов", seven_day: "7 дней", spend_limit: "Расходы" },
       cacheLabel: "Кэш промпта",
@@ -388,10 +420,13 @@ const TEXT = {
       expanded: "Панель расхода развёрнута.",
       collapsed: "Панель расхода свёрнута.",
       visible: "Видимые плашки:",
-      pillNames: { cache: "Кэш", cost: "Стоимость", saved: "Экономия", models: "Модели" },
+      pillNames: { context: "Контекст", fiveHour: "5ч", sevenDay: "7д", cache: "Кэш", cost: "Стоимость", saved: "Экономия", models: "Модели" },
+      presets: { lean: "Компактно", all: "Все" },
+      presetSet: { lean: "Компактно: показаны 5ч · 7д · Кэш · Стоимость · Экономия; Контекст и Модели скрыты.", all: "Показаны все семь плашек." },
+      lastPill: "Хотя бы одна плашка остаётся: сначала включите другую.",
       pillShown: (name) => `Плашка «${name}» показана.`,
       pillHidden: (name, key) => `Плашка «${name}» скрыта. /hud toggle ${key} покажет её снова.`,
-      usage: "Использование: /hud [show | hide | expand | collapse | toggle cache|cost|saved|models]",
+      usage: "Использование: /hud [show | hide | expand | collapse | toggle context|5h|7d|cache|cost|saved|models | preset lean|all]",
       failed: "Панель расхода: команда не выполнена.",
     },
   },
@@ -519,6 +554,13 @@ const TURN_BARS = 5;
 
 // Context readings: { tokens, window, percent }, oldest first.
 let readings = [];
+// The context of the main thread's latest request, while a turn runs: what the band shows until
+// turn.complete records the official reading. { tokens, window }; null between turns.
+let live = null;
+// The last context window seen, for a live reading before the first official one.
+let lastWindow = 0;
+// The model of the request the last official reading followed; "" before any.
+let windowModel = "";
 // Each session's readings are kept in $.store, so the bars come back after a restart.
 const TURNS_PREFIX = "turns:";
 const TURNS_KEEP_MS = 8 * 24 * 3_600_000;
@@ -543,7 +585,8 @@ const PACE_ALERT = 15;
 const USED_ALERT = 90;
 // Limits belong to the account: the latest reading, across sessions, lives in $.store.
 const SHARED_KEY = "limits";
-// Which bottom pills show: { cache, cost, saved, models }, four booleans, nothing else.
+// Which pills show: { context, fiveHour, sevenDay, cache, cost, saved, models }, seven booleans,
+// nothing else.
 const PREFS_KEY = "prefs";
 // A reading older than this is stamped "as of HH:MM" in the card.
 const STALE_LIMITS = 15 * MINUTE;
@@ -618,6 +661,18 @@ let compacted = false;
 let seenTtl = null;
 // What the cache saved this session, in dollars, at list prices.
 let savedUsd = 0;
+// Cache busts this session: how many, what their rewrites cost, and the last one's cause.
+let busts = { n: 0, usd: 0, cause: "" };
+// The turn running now and the last one ended: main-thread requests, context gained, cost.
+let turnNow = null;
+let turnLast = null;
+const HEAVY = { steps: 15, tokens: 40_000, usd: 5 };
+// Main-thread spend by effort level, and how much of it (and of the tokens) is output and
+// thinking. In memory only; started again at a reload.
+let byEffort = {};
+let spend = { usd: 0, outUsd: 0, tokens: 0, outTokens: 0 };
+// Context above which a cold cache makes this the best moment to compact.
+const COLD_NUDGE = 120_000;
 // The engine's own prompt-cache figures (session.measure and $.session.usage()): isWarm,
 // expiresAt, ttl, lastMissCauses. Absent on builds that do not report them.
 let engineCache = null;
@@ -743,7 +798,7 @@ export function register(on, options) {
     // Registered before the session goes on; a refusal (an older build, a name taken) leaves
     // the band working without the command.
     try {
-      await $.command.register({ name: "hud", description: T.hud.describe, argumentHint: "[show|hide|expand|collapse|toggle cache|cost|saved|models]" });
+      await $.command.register({ name: "hud", description: T.hud.describe, argumentHint: "[show|hide|expand|collapse|toggle context|5h|7d|cache|cost|saved|models|preset lean|all]" });
     } catch {}
     // First, on its own: a later failure at start must not leave the kept choices unread (the
     // next toggle would then write over them).
@@ -862,7 +917,18 @@ export function register(on, options) {
     const result = yield* next(e);
     try {
       if (result?.usage) {
+        // The turn's first request opens its count: the context and cost it started from.
+        if (!turnNow) {
+          const reading = currentReading();
+          turnNow = { steps: 0, tokens0: reading?.tokens > 0 ? reading.tokens : null, cost0: cost, spend0: spend.usd };
+        }
+        turnNow.steps += 1;
         recordRequest(at, result.usage, e.model, e.effort);
+        // The live context: this request's whole prompt, shown until the turn's own reading.
+        const u = result.usage;
+        const tokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        const sameModel = !windowModel || modelId(u.model || e.model) === windowModel;
+        live = tokens > 0 && sameModel ? { tokens, window: lastWindow } : null;
         mainNow = await sessionModel($);
         if (cache && mainNow) cache.main = mainNow;
         // The request may have started an agent.
@@ -896,7 +962,11 @@ export function register(on, options) {
       }
       if (sessionDirty) await ensureSession($);
       const usage = await $.session.usage();
+      const before = turnNow ? turnNow.tokens0 : null;
       pushReading(usage.context);
+      // The official reading replaces the live one, for the model its window belongs to.
+      live = null;
+      if (cache?.model) windowModel = modelId(cache.model);
       if (usage.promptCache) engineCache = usage.promptCache;
       if (usage.cost) {
         cost = usage.cost.usd;
@@ -913,6 +983,14 @@ export function register(on, options) {
         lastPrompt5h = promptBase5h !== null && same && now5h >= promptBase5h ? Math.round((now5h - promptBase5h) * 10) / 10 : null;
         promptBase5h = now5h;
         promptReset5h = reset;
+      }
+      // The turn ends: its requests, the context it gained, what it cost. The next turn's own
+      // figures replace them, so a warning clears after a normal turn.
+      if (turnNow) {
+        const reading = readings[readings.length - 1];
+        const usdNow = cost !== null && turnNow.cost0 !== null ? Math.max(0, cost - turnNow.cost0) : lastPrompt ?? 0;
+        turnLast = { steps: turnNow.steps, tokens: before !== null && reading ? Math.max(0, reading.tokens - before) : 0, usd: Math.max(usdNow, spend.usd - turnNow.spend0) };
+        turnNow = null;
       }
       await saveTurns($);
       syncTick($, await $.clock.now());
@@ -957,6 +1035,7 @@ export function register(on, options) {
         pushReading((await $.session.usage()).context);
       }
       compacted = true;
+      live = null;
       await saveTurns($);
       syncTick($, await $.clock.now());
       $.ui.invalidate("ui.render");
@@ -978,6 +1057,7 @@ export function register(on, options) {
       }
       if (e.cost) cost = e.cost.usd;
       if (e.promptCache) engineCache = e.promptCache;
+      if (e.context?.window > 0) lastWindow = e.context.window;
       syncTick($, await $.clock.now());
       $.ui.invalidate("ui.render");
     } catch {}
@@ -1012,7 +1092,13 @@ export function register(on, options) {
       const name = pillName(arg.slice("toggle".length).trim());
       if (name) {
         const shows = await togglePill($, name);
-        text = shows ? T.hud.pillShown(T.hud.pillNames[name]) : T.hud.pillHidden(T.hud.pillNames[name], name);
+        text = shows === null ? T.hud.lastPill : shows ? T.hud.pillShown(T.hud.pillNames[name]) : T.hud.pillHidden(T.hud.pillNames[name], PILL_WORDS[name]);
+      } else text = T.hud.usage;
+    } else if (/^preset(\s|$)/.test(arg)) {
+      const preset = arg.slice("preset".length).trim();
+      if (preset === "lean" || preset === "all") {
+        await presetPills($, preset);
+        text = T.hud.presetSet[preset];
       } else text = T.hud.usage;
     } else text = T.hud.usage;
     return { text, isTextDisplayOnly: true };
@@ -1073,6 +1159,12 @@ function resetSession() {
   mainTotals = emptyTotals();
   mainEffort = null;
   tickKey = "";
+  live = null;
+  busts = { n: 0, usd: 0, cause: "" };
+  turnNow = null;
+  turnLast = null;
+  byEffort = {};
+  spend = { usd: 0, outUsd: 0, tokens: 0, outTokens: 0 };
 }
 
 // After /clear or /resume: the new session's id, its saved readings and its figures.
@@ -1104,19 +1196,19 @@ async function setHidden($, value) {
   if (!value) syncTick($, await $.clock.now());
 }
 
-// ---------- Pills shown: four booleans ----------
+// ---------- Pills shown: seven booleans ----------
 
-// Exactly the four switches, each a boolean; anything missing, damaged or not false reads as
-// shown. This is the only shape that reaches the store's "prefs" key.
+// Exactly the seven switches, each a boolean; anything missing (a v1.0.0 value), damaged or not
+// false reads as shown. This is the only shape that reaches the store's "prefs" key.
 function prefsOf(p) {
-  return { cache: p?.cache !== false, cost: p?.cost !== false, saved: p?.saved !== false, models: p?.models !== false };
+  return { context: p?.context !== false, fiveHour: p?.fiveHour !== false, sevenDay: p?.sevenDay !== false, cache: p?.cache !== false, cost: p?.cost !== false, saved: p?.saved !== false, models: p?.models !== false };
 }
 
 // A pill's name from /hud toggle's argument; a few other words for the same pill.
 function pillName(word) {
   const w = String(word ?? "").trim().toLowerCase();
   if (PILL_NAMES.includes(w)) return w;
-  const aliases = { model: "models", agents: "models", savings: "saved" };
+  const aliases = { model: "models", agents: "models", savings: "saved", ctx: "context", "5h": "fiveHour", fivehour: "fiveHour", five_hour: "fiveHour", "7d": "sevenDay", sevenday: "sevenDay", seven_day: "sevenDay", week: "sevenDay", weekly: "sevenDay" };
   return Object.prototype.hasOwnProperty.call(aliases, w) ? aliases[w] : null;
 }
 
@@ -1129,10 +1221,21 @@ async function loadPrefs($) {
   } catch {}
 }
 
-// Flips one pill, at once on every surface (the state's readers redraw), and keeps the four
-// switches for the next sessions. The other three come from the store when it has them, so a
-// session started earlier does not undo another session's choice. Answers whether it shows.
+// Flips one pill, at once on every surface (the state's readers redraw), and keeps the seven
+// switches for the next sessions. The others come from the store when it has them, so a session
+// started earlier does not undo another session's choice. Answers whether it shows, or null when
+// it is the last pill on (one always stays).
 async function togglePill($, name) {
+  return writePills($, (base, mine) => ({ ...base, [name]: !mine[name] }), name);
+}
+
+// A preset: all seven switches at once ("lean" or "all").
+async function presetPills($, preset) {
+  return writePills($, () => PRESETS[preset], null);
+}
+
+// The one writer of the switches, to the state and to the store's "prefs" key.
+async function writePills($, change, name) {
   let stored = null;
   try {
     stored = await $.store.get(PREFS_KEY);
@@ -1140,18 +1243,26 @@ async function togglePill($, name) {
     stored = null;
   }
   let next = prefsOf(null);
+  let refused = false;
   await update($, pillsShown, (current) => {
     const mine = prefsOf(current);
     const base = stored !== undefined && stored !== null ? prefsOf(stored) : mine;
-    next = prefsOf({ ...base, [name]: !mine[name] });
+    next = prefsOf(change(base, mine));
+    if (!PILL_NAMES.some((k) => next[k]) && base !== mine) next = prefsOf(change(mine, mine));
+    // Never all off: the bar would strand its ▲ with nothing to say.
+    if (!PILL_NAMES.some((k) => next[k])) {
+      refused = true;
+      next = mine;
+    }
     return next;
   });
+  if (refused) return null;
   shownPills = next;
   try {
     await $.store.set(PREFS_KEY, prefsOf(next));
   } catch {}
   $.ui.invalidate("ui.render");
-  return next[name];
+  return name ? next[name] : true;
 }
 
 // ---------- Turns: readings kept per session ----------
@@ -1407,6 +1518,14 @@ function dayBudget(g) {
 }
 
 // The weekly limit alone (no 5-hour window), with time left: the day budget is shown for it.
+// Whether a limit's pill (and its part of the terminal row) is switched on; a kind without a
+// switch of its own (a spend limit) always shows.
+function limitShown(g) {
+  if (g.kind === "five_hour") return shownPills.fiveHour;
+  if (g.kind === "seven_day") return shownPills.sevenDay;
+  return true;
+}
+
 function soloWeek(gauges) {
   if (limits.list.some((l) => l.kind === "five_hour")) return null;
   const g = gauges.find((x) => x.kind === "seven_day");
@@ -1533,6 +1652,26 @@ function recordRequest(at, usage, model, effort) {
   }
   const price = priceOf(cur.model, promptOf(cur));
   if (price) savedUsd += (cur.read * (price.input - price.read)) / 1e6;
+  // A bust: a miss, or the full rewrite after a compaction. Counted with what its write cost.
+  if (cur.cause || (afterCompact && cur.write > MISS_WRITE)) {
+    busts.n += 1;
+    if (price) busts.usd += (cur.write * writePrice(price, ttlMs())) / 1e6;
+    busts.cause = cur.cause ? causeText(cur.cause) : T.causes.compaction;
+  }
+  // Spend by effort, and the output and thinking share of it (list prices; sizes only).
+  const output = usage.output_tokens ?? 0;
+  const tokens = cur.fresh + cur.read + cur.write + output;
+  const usd = price ? requestCost(price, { input: cur.fresh, read: cur.read, write: cur.write, output }, ttlMs()) : 0;
+  const bucket = effortBucket(effort);
+  const e = (byEffort[bucket] ??= { usd: 0, tokens: 0, names: [] });
+  e.usd += usd;
+  e.tokens += tokens;
+  const name = effort === undefined || effort === null ? "" : effortShort(String(effort));
+  if (name && !e.names.includes(name)) e.names.push(name);
+  spend.usd += usd;
+  spend.tokens += tokens;
+  spend.outTokens += output;
+  if (price) spend.outUsd += (output * OUTPUT * price.input) / 1e6;
   cache = cur;
   mainTotals.input += cur.fresh;
   mainTotals.read += cur.read;
@@ -1540,6 +1679,65 @@ function recordRequest(at, usage, model, effort) {
   mainTotals.output += usage.output_tokens ?? 0;
   mainTotals.requests += 1;
   if (effort !== undefined && effort !== null) mainEffort = String(effort);
+}
+
+// The effort buckets, in order: xhigh and max together, then high, medium, low; anything else.
+const EFFORT_BUCKETS = ["xhigh", "high", "medium", "low", "other"];
+function effortBucket(effort) {
+  const e = String(effort ?? "");
+  if (e === "xhigh" || e === "max") return "xhigh";
+  return e === "high" || e === "medium" || e === "low" ? e : "other";
+}
+
+// "By effort: xhigh ≈ $61 (78%) · med ≈ $11 (14%)": the levels used, priced, largest share first.
+function effortLine() {
+  const used = EFFORT_BUCKETS.map((k) => [k, byEffort[k]]).filter(([, e]) => e && e.usd >= 0.005);
+  if (used.length === 0 || !(spend.usd > 0)) return "";
+  const parts = used.map(([, e]) => `${e.names.join("/") || "—"} ${approx(e.usd)} (${pctOf(e.usd, spend.usd)})`);
+  return T.tips.byEffort(parts.join(" · "));
+}
+
+// "Output & thinking: 64% of cost (3% of tokens)".
+function outputLine() {
+  if (!(spend.usd >= 0.005) || !(spend.tokens > 0)) return "";
+  return T.tips.outputShare(pctOf(spend.outUsd, spend.usd), pctOf(spend.outTokens, spend.tokens));
+}
+
+// A share in whole percent; "< 1%" for a sliver, so a part that exists never reads as 0%.
+function pctOf(part, total) {
+  if (!(total > 0)) return T.percent(0);
+  const pct = Math.round((part / total) * 100);
+  return T.percent(part > 0 && pct < 1 ? "< 1" : pct);
+}
+
+// The turn to warn about: the one running now once it is heavy, else the last one if it was.
+// A turn is heavy from 15 main-thread requests, 40k of context gained, or ≈ $5.
+function heavyTurn() {
+  const isHeavy = (t) => t && (t.steps >= HEAVY.steps || t.tokens >= HEAVY.tokens || t.usd >= HEAVY.usd);
+  if (turnNow) {
+    const reading = currentReading();
+    // While the turn runs, its cost is the sum of its requests at list prices (the engine's own
+    // figure comes at the end); the context rule needs a real starting reading.
+    const now = { steps: turnNow.steps, tokens: turnNow.tokens0 !== null ? Math.max(0, (reading?.tokens ?? 0) - turnNow.tokens0) : 0, usd: Math.max(0, spend.usd - turnNow.spend0) };
+    if (isHeavy(now)) return now;
+  }
+  return isHeavy(turnLast) ? turnLast : null;
+}
+
+function heavyLine() {
+  const t = heavyTurn();
+  return t ? T.tips.heavy(t.steps, t.tokens > 0 ? short(t.tokens) : "", t.usd >= 0.005 ? approx(t.usd) : "") : "";
+}
+
+function bustLine() {
+  return busts.n > 0 ? T.tips.busts(busts.n, busts.usd >= 0.005 ? approx(busts.usd) : "", busts.cause) : "";
+}
+
+// The cold-compact nudge: the cache has expired and the context is large; read-only advice.
+function coldNudge(c) {
+  const reading = currentReading();
+  if (c.kind !== "expired" || !((reading?.tokens ?? 0) > COLD_NUDGE)) return "";
+  return T.tips.coldCompact(c.costs ? approx(c.costs.rewrite) : "");
 }
 
 // A model id as the price table names it. "us.anthropic.claude-sonnet-5-5-20260101-v1:0" →
@@ -1618,7 +1816,7 @@ function cacheInfo(now) {
   const ttl = ttlMs();
   const expiry = cacheExpiry();
   const left = expiry - now;
-  const tokens = readings.length > 0 ? readings[readings.length - 1].tokens : promptOf(cache);
+  const tokens = currentReading()?.tokens ?? promptOf(cache);
   const moved = movedModel();
   const price = priceOf(moved ?? cache.model, tokens);
   const costs = price ? { read: (tokens * price.read) / 1e6, rewrite: (tokens * writePrice(price, ttl)) / 1e6 } : null;
@@ -2066,6 +2264,7 @@ function lastPromptText() {
 
 function pushReading(context) {
   if (!context || !(context.window > 0)) return;
+  lastWindow = context.window;
   const tokens = Number.isFinite(context.tokens) ? context.tokens : 0;
   const percent = Math.round(Number.isFinite(context.percent) ? context.percent : (tokens / context.window) * 100);
   readings = readings.filter((r) => r.tokens > 0);
@@ -2073,6 +2272,15 @@ function pushReading(context) {
   if (last && last.tokens === tokens && tokens > 0) return;
   readings.push({ tokens, window: context.window, percent });
   if (readings.length > HISTORY) readings = readings.slice(-HISTORY);
+}
+
+// What the band shows as the context now: the live reading of the turn under way, when one has
+// come in, else the last official one.
+function currentReading() {
+  const last = readings[readings.length - 1] ?? null;
+  const window = live?.window > 0 ? live.window : last?.window > 0 ? last.window : lastWindow;
+  if (live && live.tokens > 0 && window > 0) return { tokens: live.tokens, window, percent: Math.round((live.tokens / window) * 100), isLive: true };
+  return last;
 }
 
 function forecastFor(percent) {
@@ -2155,8 +2363,9 @@ function gaugeRuns(g) {
 // 3 without the agents.
 function rowBlocks(now, level) {
   const blocks = [];
-  if (readings.length > 0) {
-    const cur = readings[readings.length - 1];
+  const reading = currentReading();
+  if (reading && shownPills.context) {
+    const cur = reading;
     const f = forecastFor(cur.percent);
     const b = [run(f.icon, { color: f.color, bold: true }), run(" "), run(short(cur.tokens), { bold: true })];
     if (level === 0 && readings.length >= 2) {
@@ -2176,9 +2385,9 @@ function rowBlocks(now, level) {
     if (share && level === 0) b.push(run(` (${share})`, { dim: true }));
     blocks.push(b);
   }
-  const gauges = shownLimits(now).map((l) => gaugeOf(l, now));
-  const solo = soloWeek(gauges);
-  for (const g of gauges) {
+  const all = shownLimits(now).map((l) => gaugeOf(l, now));
+  const solo = soloWeek(all);
+  for (const g of all.filter(limitShown)) {
     const b = [run(`${g.label} `)];
     if (level === 0) b.push(...gaugeRuns(g), run(" "));
     b.push(run(g.value, g.tone === "alert" ? { bold: true, color: TONES.alert } : { bold: true }));
@@ -2203,6 +2412,8 @@ function rowBlocks(now, level) {
   }
   const crew = teamSize();
   if (shownPills.models && crew > 0 && level < 3) blocks.push([run(agentsText(crew), { bold: true })]);
+  // Every part switched off: the HUD's name, so the ▲ never stands alone.
+  if (blocks.length === 0) blocks.push([run(T.hud.title, { dim: true })]);
   const out = [];
   blocks.forEach((b, i) => {
     if (i > 0) out.push(run(SEP, { dim: true }));
@@ -2298,10 +2509,10 @@ function compactControl(el, $, props) {
   return Button({ key: "compact", label: T.hud.compact, onPress: () => compactPress($) });
 }
 
-function contextSection(el, $, props, cells) {
+function contextSection(el, $, props, cells, now) {
   const { Box, Text } = el;
-  if (readings.length === 0) return [];
-  const cur = readings[readings.length - 1];
+  const cur = currentReading();
+  if (!cur) return [];
   const f = forecastFor(cur.percent);
   const used = Math.min(cells, Math.round((bound(cur.percent) / 100) * cells));
   const head = barRow(el, "ctx", T.hud.contextLabel, [{ cells: used, color: f.color }, { cells: cells - used, color: TRACK }], cells, run(T.percent(cur.percent), { bold: true, color: f.color }));
@@ -2316,6 +2527,7 @@ function contextSection(el, $, props, cells) {
     if (trend) details.push(run(` ${trend}`, { dim: true }));
   }
   const control = compactControl(el, $, props);
+  const extra = contextNotes(el, now);
   const second = Box({
     key: "ctxd",
     flexDirection: "row",
@@ -2325,7 +2537,19 @@ function contextSection(el, $, props, cells) {
       ...(control ? [Box({ key: "ctxc", flexShrink: 0, marginLeft: 1, children: [control] })] : []),
     ],
   });
-  return [head, second];
+  return [head, second, ...extra];
+}
+
+// Under the Context row of the card: the heavy-turn warning, and the cold-compact nudge beside
+// the Compact button. Read-only: neither runs anything.
+function contextNotes(el, now) {
+  const { Text } = el;
+  const rows = [];
+  const heavy = heavyLine();
+  if (heavy) rows.push(Text({ key: "ctxh", color: TONES.fast, wrap: "wrap", children: heavy }));
+  const nudge = coldNudge(cacheInfo(now));
+  if (nudge) rows.push(Text({ key: "ctxn", color: TONES.fast, wrap: "wrap", children: nudge }));
+  return rows;
 }
 
 // A limit's notes under its bar: reset, pace or warning, day budget, today, how old.
@@ -2413,7 +2637,11 @@ function cacheSection(el, now) {
   } else if (c.costs) {
     rows.push(Text({ dimColor: true, children: T.tips.costs(approx(c.costs.read), approx(c.costs.rewrite)) }));
   }
-  if ((c.kind === "expired" || c.kind === "moved") && c.tokens >= COMPACT_AT) rows.push(Text({ dimColor: true, children: c.tokens >= LARGE_CONTEXT ? T.tips.newThread : T.tips.compact }));
+  const nudge = coldNudge(c);
+  if (nudge) rows.push(Text({ color: TONES.fast, children: nudge }));
+  else if ((c.kind === "expired" || c.kind === "moved") && c.tokens >= COMPACT_AT) rows.push(Text({ dimColor: true, children: c.tokens >= LARGE_CONTEXT ? T.tips.newThread : T.tips.compact }));
+  const bust = bustLine();
+  if (bust) rows.push(Text({ dimColor: true, children: bust }));
   return [Box({ key: "cache", flexDirection: "column", children: rows })];
 }
 
@@ -2426,6 +2654,7 @@ function sessionSection(el, now) {
   if (facts) head.push(run(` · ${facts}`, { dim: true }));
   const rows = [textLine(Text, head)];
   if (mainTotals.requests > 0) rows.push(textLine(Text, [run(T.hud.tokens(short(mainTotals.input), short(mainTotals.output), short(mainTotals.read), short(mainTotals.write)), { dim: true })]));
+  for (const line of [effortLine(), outputLine()]) if (line) rows.push(Text({ dimColor: true, wrap: "wrap", children: line }));
   // One muted line until a subagent has run, then the per-model table (as in the desktop app).
   if (teamSize() === 0 && batchReceipt(now).length === 0) rows.push(Text({ dimColor: true, children: D.noAgents }));
   else {
@@ -2439,9 +2668,9 @@ function sessionSection(el, now) {
   return [Box({ key: "session", flexDirection: "column", children: rows })];
 }
 
-// The card's switches for the band's pills: "Visible bars: ✓ Cache · ✓ Cost · ✓ Saved · ✓ Models".
+// The card's switches for the band's pills: "Visible bars: ✓ Context · ✓ 5h · ✓ 7d · ✓ Cache · ✓ Cost ·
+// ✓ Saved · ✓ Models │ Desktop lean · All". The terminal row has no Saved part: its card offers six.
 // A press flips its pill at once, on every surface, and keeps the choice for the next sessions.
-// The terminal row has no Saved part, so its card offers the other three.
 function pillToggles(el, $, names) {
   const { Box, Text, Button } = el;
   const children = [Text({ key: "pillsl", dimColor: true, children: T.hud.visible })];
@@ -2453,10 +2682,21 @@ function pillToggles(el, $, names) {
         label: `${shownPills[name] ? "✓" : "○"} ${T.hud.pillNames[name]}`,
         plain: true,
         dimColor: !shownPills[name],
-        onPress: () => togglePill($, name),
+        onPress: async () => {
+          if ((await togglePill($, name)) === null) {
+            try {
+              $.ui.toast(T.hud.lastPill);
+            } catch {}
+          }
+        },
       }),
     );
   });
+  // Two presets: the lean desktop bar (one row, nothing the app already shows) and every pill.
+  children.push(Text({ key: "pillsp", dimColor: true, children: "│" }));
+  for (const preset of ["lean", "all"]) {
+    children.push(Button({ key: `preset-${preset}`, label: T.hud.presets[preset], plain: true, dimColor: true, onPress: () => presetPills($, preset) }));
+  }
   return Box({ key: "pills", flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 1, children });
 }
 
@@ -2481,7 +2721,7 @@ function drawCard(el, $, props, columns, now) {
       Box({ key: "headb", flexShrink: 0, marginLeft: 1, children: [toggleButton(Button, $, true)] }),
     ],
   });
-  const rows = [header, ...contextSection(el, $, props, cells)];
+  const rows = [header, ...contextSection(el, $, props, cells, now)];
   const gauges = shownLimits(now).map((l) => gaugeOf(l, now));
   if (gauges.length === 0) rows.push(Text({ dimColor: true, wrap: "truncate-end", children: T.hud.noLimits }));
   for (const g of gauges) rows.push(...limitSection(el, g, cells, now));
@@ -2500,7 +2740,7 @@ function drawCard(el, $, props, columns, now) {
       }),
     );
   } else rows.push(...cacheRows, ...sessionRows);
-  rows.push(pillToggles(el, $, ["cache", "cost", "models"]));
+  rows.push(pillToggles(el, $, ["context", "fiveHour", "sevenDay", "cache", "cost", "models"]));
   return Box({ flexDirection: "column", borderStyle: "round", borderColor: "subtle", paddingX: 1, children: rows });
 }
 
@@ -2881,7 +3121,11 @@ function cacheTip(c, time) {
   else if (c.kind === "expired") lines.push(T.tips.expired(short(c.tokens), c.costs && approx(c.costs.rewrite)));
   else if (c.kind === "soon") lines.push(T.tips.soon(clockTime(c.expiry), short(c.tokens), c.costs && { read: approx(c.costs.read), rewrite: approx(c.costs.rewrite) }));
   else if (c.costs) lines.push(T.tips.costs(approx(c.costs.read), approx(c.costs.rewrite)));
-  if ((c.kind === "expired" || c.kind === "moved") && c.tokens >= COMPACT_AT) lines.push(c.tokens >= LARGE_CONTEXT ? T.tips.newThread : T.tips.compact);
+  const nudge = coldNudge(c);
+  if (nudge) lines.push(nudge);
+  else if ((c.kind === "expired" || c.kind === "moved") && c.tokens >= COMPACT_AT) lines.push(c.tokens >= LARGE_CONTEXT ? T.tips.newThread : T.tips.compact);
+  const bust = bustLine();
+  if (bust) lines.push(bust);
   return lines.join("\n");
 }
 
@@ -2962,12 +3206,12 @@ function cachePill({ Text, Svg }, now, tier) {
 function topPills(el, now, tier, bar = tier) {
   const { Text, Svg } = el;
   const blocks = [];
-  if (readings.length > 0) {
-    const cur = readings[readings.length - 1];
+  const cur = shownPills.context ? currentReading() : null;
+  if (cur) {
     const f = forecastFor(cur.percent);
     const title = T.contextAlt(T.weather[f.id], T.percent(cur.percent), short(cur.window));
     const delta = deltaWord();
-    const b = newPill("context", TINTS.weather, [title, T.hud.ofWindow(short(cur.tokens), short(cur.window)), delta].filter(Boolean).join("\n"));
+    const b = newPill("context", TINTS.weather, [title, T.hud.ofWindow(short(cur.tokens), short(cur.window)), delta, heavyLine()].filter(Boolean).join("\n"));
     put(b, weatherOf(Svg, "icon", f.id, title), WEATHER_SIZE * FIT.px);
     word(b, Text, { key: "tokens", bold: true, children: short(cur.tokens) });
     // A single reading draws no trend: the bars wait for the second prompt.
@@ -2983,6 +3227,7 @@ function topPills(el, now, tier, bar = tier) {
   const solo = soloWeek(gauges);
   const ticking = tick !== null;
   for (const g of gauges) {
+    if (!limitShown(g)) continue;
     if (g === solo) blocks.push(dayPill(el, g, ticking, tier));
     blocks.push(gaugePill(el, g, g === solo, ticking, now, tier, bar));
   }
@@ -3013,6 +3258,7 @@ function costPill({ Text, Svg }, tier) {
   const tip = [D.total(T.cost(cost)), limits.list.length > 0 ? T.costTips.plan : T.costTips.api];
   const share = lastPromptText();
   if (share) tip.push(D.last(share));
+  tip.push(...[heavyLine(), effortLine(), outputLine()].filter(Boolean));
   const b = newPill("cost", TINTS.cost, tip.join("\n"));
   putIcon(b, Svg, "i", "coin", ICON_COLORS.cost, D.icons.cost);
   word(b, Text, { key: "v", bold: true, children: tier === 0 ? T.cost(cost) : tier === 1 ? D.costShort(shortMoney(cost)) : D.moneyShort(shortMoney(cost)) });
@@ -3061,6 +3307,7 @@ function modelsTip(now, c) {
   const facts = [model, effortWord ? T.hud.effort(effortWord) : "", mainTotals.requests > 0 ? T.hud.requests(mainTotals.requests) : ""].filter(Boolean).join(" · ");
   const lines = [facts ? `${T.hud.sessionLabel} · ${facts}` : T.hud.sessionLabel];
   if (mainTotals.requests > 0) lines.push(`  ${T.hud.tokens(short(mainTotals.input), short(mainTotals.output), short(mainTotals.read), short(mainTotals.write))}`);
+  for (const line of [effortLine(), outputLine()]) if (line) lines.push(`  ${line}`);
   if (c.kind === "moved") lines.push(T.tips.moved(modelName(cache.main), modelName(c.moved), short(c.tokens), c.costs && approx(c.costs.rewrite), clockTime(c.expiry)));
   if (teamSize() === 0 && batchReceipt(now).length === 0) lines.push(D.noAgents);
   else lines.push(T.team.title(teamSize(), agents.length), ...teamLines(now));
@@ -3179,9 +3426,6 @@ function drawPills(el, $, columns, now) {
     }
     return chosen;
   };
-  const bottom = richest((tier) => bottomPills(el, now, tier), withToggle, DROP_FIRST.bottom, RICHER_STEPS.bottom);
-  const alone = bottom.length === 0;
-  const top = richest((tier, bar) => topPills(el, now, tier, bar), alone ? withToggle : 0, DROP_FIRST.top, RICHER_STEPS.top);
   // The ▲ alone: the desktop app draws its own button, so no frame of ours around it.
   const toggle = Box({ key: "tog", flexShrink: 0, alignItems: "center", children: [toggleButton(Button, $, false)] });
   const line = (key, list, withTog) =>
@@ -3208,9 +3452,38 @@ function drawPills(el, $, columns, now) {
         ...(withTog ? [toggle] : []),
       ],
     });
-  const rows = [line("row1", top, alone)];
-  if (!alone) rows.push(line("row2", bottom, true));
-  return Box({ flexDirection: "column", rowGap: "xs", paddingX: "xs", children: rows });
+  const band = (rows) => Box({ flexDirection: "column", rowGap: "xs", paddingX: "xs", children: rows });
+  // One row: with five switches on or fewer, when every pill fits beside the ▲ in its barest words
+  // (the same estimate and spare as each line of two). Its words then climb as one line's do, each
+  // tier for both halves before the next, so neither half takes all the room.
+  if (PILL_NAMES.filter((k) => shownPills[k]).length <= ONE_ROW_MAX) {
+    const both = (tier, bar) => [...topPills(el, now, tier, bar), ...bottomPills(el, now, tier)];
+    const bare = both(LAST_TIER, LAST_TIER);
+    if (bare.length > 0 && (lineCells(bare) + withToggle) * TIER_SPARE[LAST_TIER] <= room) {
+      const steps = (limits) => [...RICHER_STEPS.top(limits), ...RICHER_STEPS.bottom()].sort((x, y) => y[0] - x[0]);
+      return band([line("row1", richest(both, withToggle, [], steps), true)]);
+    }
+  }
+  const bottom = richest((tier) => bottomPills(el, now, tier), withToggle, DROP_FIRST.bottom, RICHER_STEPS.bottom);
+  const top = richest((tier, bar) => topPills(el, now, tier, bar), bottom.length === 0 ? withToggle : 0, DROP_FIRST.top, RICHER_STEPS.top);
+  // Two rows as in v1.0.0; a half with no pill gives up its row, and the ▲ ends the last one.
+  const lines = [top, bottom].filter((list) => list.length > 0);
+  // Nothing to show at all (every switch off in a damaged value, or no figure yet for the pills
+  // left on): one quiet pill names the HUD beside the ▲, so the ▲ is never stranded.
+  if (lines.length === 0) return band([line("row1", [hubPill(el)], true)]);
+  return band(lines.map((list, i) => line(`row${i + 1}`, list, i === lines.length - 1)));
+}
+
+// Switches on for one row at most: six or seven pills always take the two rows of v1.0.0.
+const ONE_ROW_MAX = 5;
+
+// The pill shown when no other is: the hub icon and the mod's name; its card says how to bring
+// the pills back.
+function hubPill({ Text, Svg }) {
+  const b = newPill("hub", TINTS.none, T.tips.allOff);
+  putIcon(b, Svg, "i", "hub", ICON_COLORS.none, T.hud.title);
+  word(b, Text, { key: "v", children: T.hud.title });
+  return b;
 }
 
 // One bar line of the card: the label, the capsule bar, the value; something on the right.
@@ -3249,10 +3522,10 @@ function capsuleOf(el, key, alt, barPx, used, elapsed, tone, mark) {
   return el.Svg({ key, source, alt, width: barPx, height: CAPSULE.height });
 }
 
-function deskContext(el, $, props, barPx) {
+function deskContext(el, $, props, barPx, now) {
   const { Box, Text, Svg } = el;
-  if (readings.length === 0) return null;
-  const cur = readings[readings.length - 1];
+  const cur = currentReading();
+  if (!cur) return null;
   const f = forecastFor(cur.percent);
   const tone = f.id === "compact" ? "alert" : f.id === "showers" || f.id === "storm" ? "fast" : "calm";
   const value = T.percent(cur.percent);
@@ -3266,7 +3539,8 @@ function deskContext(el, $, props, barPx) {
     const delta = deltaWord();
     if (delta) details.push(Text({ key: "ctxd", dimColor: true, children: delta }));
   }
-  return Box({ key: "ctxg", flexDirection: "column", children: [head, deskDetail(el, "ctxdt", details)] });
+  const notes = contextNotes(el, now).map((t, i) => deskDetail(el, `ctxnt${i}`, [t]));
+  return Box({ key: "ctxg", flexDirection: "column", children: [head, deskDetail(el, "ctxdt", details), ...notes] });
 }
 
 function deskLimit(el, g, barPx, now) {
@@ -3290,6 +3564,7 @@ function deskSession(el, now) {
   if (facts) head.push(run(` · ${facts}`, { dim: true }));
   const rows = [textLine(Text, head)];
   if (mainTotals.requests > 0) rows.push(textLine(Text, [run(T.hud.tokens(short(mainTotals.input), short(mainTotals.output), short(mainTotals.read), short(mainTotals.write)), { dim: true })]));
+  for (const line of [effortLine(), outputLine()]) if (line) rows.push(Text({ dimColor: true, wrap: "wrap", children: line }));
   if (teamSize() === 0 && batchReceipt(now).length === 0) rows.push(Text({ dimColor: true, children: D.noAgents }));
   else {
     rows.push(textLine(Text, [run(T.team.title(teamSize(), agents.length), { bold: true })]));
@@ -3320,7 +3595,7 @@ function drawDeskCard(el, $, props, columns, now) {
     ],
   });
   const bars = [];
-  const ctx = deskContext(el, $, props, barPx);
+  const ctx = deskContext(el, $, props, barPx, now);
   if (ctx) bars.push(ctx);
   const gauges = shownLimits(now).map((l) => gaugeOf(l, now));
   if (gauges.length === 0) bars.push(Text({ key: "nolim", dimColor: true, wrap: "truncate-end", children: T.hud.noLimits }));
@@ -3384,7 +3659,7 @@ async function renderBand($, e, next) {
     pressPending = false;
     pressAt = 0;
   }
-  if (readings.length === 0 && shownLimits(now).length === 0) {
+  if (!currentReading() && shownLimits(now).length === 0) {
     noteShown($, surface, false);
     return next(e);
   }

@@ -47,6 +47,8 @@ type World = {
   model: string;
   sessionId: string;
   agents: any[];
+  // The usage the next main or agent request reports; HIT when null.
+  stepUsage: any;
 };
 
 // The engine beneath the mod: every $ call the mod may make is answered here, and recorded
@@ -66,6 +68,7 @@ function world(on: any, options: { env?: Record<string, string>; store?: Record<
     model: "claude-opus-5-5",
     sessionId: "session-1",
     agents: [],
+    stepUsage: null,
   };
   // Outermost, before the mocked clock: one dispatch per minute-long period of a running `every`.
   on("clock.every", { ms: 60_000 }, (_$: any, e: any, next: any) => {
@@ -103,7 +106,7 @@ function world(on: any, options: { env?: Record<string, string>; store?: Record<
   on("turn.complete", () => ({ text: "engine" }));
   on("turn.step", async function* (_$: any, e: any) {
     if (w.gate) await w.gate;
-    return { turnId: e.turnId, index: e.index, answer: "", toolUses: [], stopReason: "end_turn", usage: { ...HIT, model: e.model } };
+    return { turnId: e.turnId, index: e.index, answer: "", toolUses: [], stopReason: "end_turn", usage: { ...(w.stepUsage ?? HIT), model: e.model } };
   });
   on("session.compact", async () => {
     if (w.gate) await w.gate;
@@ -675,12 +678,12 @@ test("every pill's icon, the Models hub too, keeps 3:1 contrast on dark and ligh
   }
 });
 
-test("the card's Visible bars toggles switch a pill at once, and the store keeps four booleans", async ($, on) => {
+test("the card's Visible bars toggles switch a pill at once, and the store keeps seven booleans", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
   await hud($, "expand");
   const ui = await band($, "desktop", { bodyColumns: 130 });
-  for (const [key, label] of [["pill-cache", "✓ Cache"], ["pill-cost", "✓ Cost"], ["pill-saved", "✓ Saved"], ["pill-models", "✓ Models"]]) {
+  for (const [key, label] of [["pill-context", "✓ Context"], ["pill-fiveHour", "✓ 5h"], ["pill-sevenDay", "✓ 7d"], ["pill-cache", "✓ Cache"], ["pill-cost", "✓ Cost"], ["pill-saved", "✓ Saved"], ["pill-models", "✓ Models"]]) {
     const b = await ui.find({ type: "Button", key });
     expect(b?.props.label).toBe(label);
     expect(b?.props.dimColor).toBe(false);
@@ -692,14 +695,14 @@ test("the card's Visible bars toggles switch a pill at once, and the store keeps
   const off = await ui.find({ type: "Button", key: "pill-cost" });
   expect(off?.props.label).toBe("○ Cost");
   expect(off?.props.dimColor).toBe(true);
-  // Collapsed, the band has lost the cost pill and kept the rest.
+  // Collapsed, the band has lost the cost pill and kept the rest: six on, the two rows of v1.0.0.
   await ui.press({ key: "toggle" });
   expect(await rowsOf(ui)).toEqual([TOP, ["cache", "saved", "models", "tog"]]);
   await ui.unmount();
-  // Four booleans, nothing else.
+  // Seven booleans, nothing else.
   expect(w.prefs.length).toBe(1);
   const saved = JSON.parse(w.prefs[0]);
-  expect(saved).toEqual({ cache: true, cost: false, saved: true, models: true });
+  expect(saved).toEqual({ context: true, fiveHour: true, sevenDay: true, cache: true, cost: false, saved: true, models: true });
   for (const value of Object.values(saved)) expect(typeof value).toBe("boolean");
 });
 
@@ -723,7 +726,7 @@ test("/hud toggle hides and shows a pill; its answer is for the person alone", a
   expect((await hud($, "toggle model")).text).toBe("Models pill shown.");
   expect((await hud($, "toggle savings")).text).toBe("Saved pill hidden. /hud toggle saved shows it again.");
   for (const bad of ["toggle", "toggle everything", "toggle __proto__", "toggle constructor", "togglecache", "toggles cache"]) expect((await hud($, bad)).text).toMatch(/^Usage: \/hud/);
-  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ cache: true, cost: true, saved: false, models: true });
+  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ context: true, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: false, models: true });
 });
 
 test("at every width the band stays two lines, never wraps, never loses words as it widens, and the ▲ is one plain button", async ($, on) => {
@@ -896,9 +899,9 @@ test("a toggle keeps another session's choices for the other pills", async ($, o
   expect(await ui.find({ type: "Box", key: "cache" })).toBeDefined();
   await ui.unmount();
   await hud($, "toggle cost");
-  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ cache: false, cost: false, saved: true, models: true });
+  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ context: true, fiveHour: true, sevenDay: true, cache: false, cost: false, saved: true, models: true });
   ui = await band($, "desktop", { bodyColumns: 130 });
-  expect(await rowsOf(ui)).toEqual([TOP, ["saved", "models", "tog"]]);
+  expect(await rowsOf(ui)).toEqual([[...TOP, "saved", "models", "tog"]]);
   await ui.unmount();
 });
 
@@ -947,7 +950,7 @@ test("Russian: a narrow run-out warning names the day, never just \"в\"", { opt
   expect(short).toBe((full.match(/в ночь на (\S+)/) ?? full.match(/⚠ (\S+)/) as string[])[1]);
 });
 
-test("with all four bottom pills off, the band is one line: context, 5h, 7d and the ▲", async ($, on) => {
+test("with all four bottom pills off, the band is one line: context, 5h, 7d and the ▲; one back stays one line", async ($, on) => {
   const w = world(on);
   await busyDay($, w);
   for (const name of ["cache", "cost", "saved", "models"]) await hud($, `toggle ${name}`);
@@ -957,30 +960,29 @@ test("with all four bottom pills off, the band is one line: context, 5h, 7d and 
     expect((await ui.find({ type: "Button", key: "toggle" }))?.props.label).toBe("▲");
     await ui.unmount();
   }
-  // One back: two lines again.
+  // One back: four pills, still one line.
   await hud($, "toggle cost");
   const ui = await band($, "desktop", { bodyColumns: 130 });
-  expect(await rowsOf(ui)).toEqual([TOP, ["cost", "tog"]]);
+  expect(await rowsOf(ui)).toEqual([[...TOP, "cost", "tog"]]);
   await ui.unmount();
 });
 
-test("two bottom pills switched off: those left stay as wide as their words, at the left, the ▲ at the right end", async ($, on) => {
+test("two bottom pills switched off: five pills on one line when they fit, filling it, the ▲ at the right end; two rows when not", async ($, on) => {
   const w = world(on);
   await busyTeam($, w);
   await hud($, "toggle cost");
   await hud($, "toggle saved");
-  for (const columns of [70, 130]) {
+  // Too narrow for one row even in the barest words: the two rows of v1.0.0, never an overflow.
+  const narrow = await band($, "desktop", { bodyColumns: 70 });
+  expect(await rowsOf(narrow)).toEqual([TOP, ["cache", "models", "tog"]]);
+  await narrow.unmount();
+  for (const columns of [130]) {
     const ui = await band($, "desktop", { bodyColumns: columns });
-    expect(await rowsOf(ui)).toEqual([TOP, ["cache", "models", "tog"]]);
-    for (const key of ["cache", "models"]) {
-      const props = (await ui.find({ type: "Box", key }))?.props;
-      expect(props).toMatchObject({ flexGrow: 0, flexShrink: 0 });
-      expect(props.justifyContent).toBeUndefined();
-    }
+    expect(await rowsOf(ui)).toEqual([[...TOP, "cache", "models", "tog"]]);
+    // Five pills: each grows, so the line fills its width with the same gaps.
+    for (const key of [...TOP, "cache", "models"]) expect((await ui.find({ type: "Box", key }))?.props).toMatchObject({ flexGrow: 1, flexShrink: 0 });
     // The pills' own box takes the rest of the line, so the ▲ beside it sits at the right end.
-    expect((await ui.find({ type: "Box", key: "row2p" }))?.props).toMatchObject({ flexGrow: 1, justifyContent: "flex-start", columnGap: "xs" });
-    // The top line still fills its width.
-    for (const key of TOP) expect((await ui.find({ type: "Box", key }))?.props.flexGrow).toBe(1);
+    expect((await ui.find({ type: "Box", key: "row1p" }))?.props).toMatchObject({ flexGrow: 1, justifyContent: "flex-start", columnGap: "xs" });
     await ui.unmount();
   }
 });
@@ -1008,7 +1010,7 @@ for (const junk of ["junk", 7, [false], { cache: "no", cost: 0, saved: null }]) 
   });
 }
 
-test("the switches reach the terminal row too; its card offers the three it has", async ($, on) => {
+test("the switches reach the terminal row too; its card offers the six it has", async ($, on) => {
   const w = world(on);
   withAgent(w);
   w.usage = { ...w.usage, promptCache: WARM };
@@ -1035,6 +1037,7 @@ test("the switches reach the terminal row too; its card offers the three it has"
   ui = await band($, "terminal");
   for (const key of ["pill-cache", "pill-cost", "pill-models"]) expect((await ui.find({ type: "Button", key }))?.props.label).toMatch(/^○ /);
   expect(await ui.find({ type: "Button", key: "pill-saved" })).toBeUndefined();
+  for (const key of ["pill-context", "pill-fiveHour", "pill-sevenDay"]) expect((await ui.find({ type: "Button", key }))?.props.label).toMatch(/^✓ /);
   // The card itself keeps every section, subagents included.
   expect(await texts(ui)).toContain("Agents in this thread");
   await ui.unmount();
@@ -1559,4 +1562,354 @@ test("model ids and tool names", () => {
   expect(modelId("claude-opus-5-5[1m]")).toBe("claude-opus-5-5");
   expect(toolText("mcp__github__list_issues")).toBe("github:list_issues");
   expect(toolText("Bash")).toBe("Bash");
+});
+
+// ---------- v1.1.0: seven switches, presets, one row, live context, insights ----------
+
+const SEVEN = { context: true, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: true };
+
+test("Desktop lean preset: one row of 5h · 7d · Cache · Cost · Saved and the ▲, at 720 px in 13, 14 and 15 px fonts", async ($, on) => {
+  const w = world(on);
+  await busyTeam($, w);
+  const lean = await hud($, "preset lean");
+  expect(lean).toMatchObject({ isTextDisplayOnly: true, text: "Desktop lean: 5h · 7d · Cache · Cost · Saved shown; Context and Models hidden." });
+  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ ...SEVEN, context: false, models: false });
+  // 720 px in cells of a "0": about 100 at 13 px, 92 at 14 px, 86 at 15 px.
+  for (const columns of [100, 92, 86]) {
+    const ui = await band($, "desktop", { bodyColumns: columns });
+    expect(await rowsOf(ui)).toEqual([["gauge-five_hour", "gauge-seven_day", "cache", "cost", "saved", "tog"]]);
+    // Nothing the desktop app's own Context column already shows: no context or models pill.
+    expect(await ui.find({ type: "Box", key: "context" })).toBeUndefined();
+    expect(await ui.find({ type: "Box", key: "models" })).toBeUndefined();
+    // The line never wraps; the ▲ stands outside the pills' box, so a cut never takes it.
+    expect((await ui.find({ type: "Box", key: "row1" }))?.props).toMatchObject({ flexWrap: "nowrap" });
+    expect((await ui.find({ type: "Box", key: "row1p" }))?.props).toMatchObject({ flexWrap: "nowrap", overflow: "hidden", minWidth: 0 });
+    await ui.unmount();
+  }
+  // All: the two rows of v1.0.0 again.
+  expect((await hud($, "preset all")).text).toBe("All seven pills shown.");
+  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual(SEVEN);
+  const ui = await band($, "desktop", { bodyColumns: 130 });
+  expect(await rowsOf(ui)).toEqual([TOP, BOTTOM]);
+  await ui.unmount();
+  expect((await hud($, "preset everything")).text).toMatch(/^Usage: \/hud/);
+});
+
+test("the card's preset buttons and the 5h / 7d / Context switches work on every surface", async ($, on) => {
+  const w = world(on);
+  await busyDay($, w);
+  await hud($, "expand");
+  for (const surface of SURFACES) {
+    const ui = await band($, surface);
+    for (const key of ["preset-lean", "preset-all"]) expect((await ui.find({ type: "Button", key }))?.props).toMatchObject({ plain: true });
+    expect((await ui.find({ type: "Button", key: "preset-lean" }))?.props.label).toBe("Desktop lean");
+    await ui.press({ key: "preset-lean" });
+    expect((await ui.find({ type: "Button", key: "pill-context" }))?.props.label).toBe("○ Context");
+    await ui.press({ key: "preset-all" });
+    expect((await ui.find({ type: "Button", key: "pill-context" }))?.props.label).toBe("✓ Context");
+    await ui.unmount();
+  }
+  // /hud toggle takes the new names and their short words.
+  expect((await hud($, "toggle 5h")).text).toBe("5h pill hidden. /hud toggle 5h shows it again.");
+  expect((await hud($, "toggle 7d")).text).toBe("7d pill hidden. /hud toggle 7d shows it again.");
+  expect((await hud($, "toggle context")).text).toBe("Context pill hidden. /hud toggle context shows it again.");
+  await hud($, "collapse");
+  const row = await band($, "terminal", { bodyColumns: 200 });
+  const text = await texts(row);
+  expect(text).not.toMatch(/5h ━|7d ━|107k|112k/);
+  expect(text).toContain("≈ $4.50");
+  await row.unmount();
+  const desk = await band($, "desktop", { bodyColumns: 130 });
+  expect(await rowsOf(desk)).toEqual([["cache", "cost", "saved", "models", "tog"]]);
+  await desk.unmount();
+  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ ...SEVEN, context: false, fiveHour: false, sevenDay: false });
+});
+
+test("seven booleans and nothing else: non-booleans read as shown, extra keys are dropped, one pill always stays on", async ($, on) => {
+  const w = world(on, { store: { prefs: { context: "no", fiveHour: 0, sevenDay: null, cache: false, extra: true, __proto__x: 1 } } });
+  await busyDay($, w);
+  await hud($, "toggle cost");
+  const written = JSON.parse(w.prefs.at(-1) as string);
+  expect(Object.keys(written).sort()).toEqual(Object.keys(SEVEN).sort());
+  for (const value of Object.values(written)) expect(typeof value).toBe("boolean");
+  expect(written).toEqual({ ...SEVEN, cache: false, cost: false });
+  // Switch off every pill: the last one is refused, for the person alone.
+  let last: any;
+  for (const name of ["context", "5h", "7d", "saved", "models"]) last = await hud($, `toggle ${name}`);
+  expect(last.text).toBe("At least one pill stays on: switch another one on first.");
+  expect(last.isTextDisplayOnly).toBe(true);
+  expect(w.prefs.some((p) => Object.values(JSON.parse(p)).every((v) => v === false))).toBe(false);
+});
+
+test("a stored value with every pill off (damaged) still shows a quiet Token Usage Hub pill beside the ▲", async ($, on) => {
+  const off = { context: false, fiveHour: false, sevenDay: false, cache: false, cost: false, saved: false, models: false };
+  const w = world(on, { store: { prefs: off } });
+  await busyDay($, w);
+  const ui = await band($, "desktop", { bodyColumns: 100 });
+  expect(await rowsOf(ui)).toEqual([["hub", "tog"]]);
+  const all = await texts(ui);
+  expect(all).toContain("Token Usage Hub");
+  expect(all).toContain("/hud preset all");
+  await ui.unmount();
+  const row = await band($, "terminal");
+  expect(await texts(row)).toContain("Token Usage Hub");
+  await row.unmount();
+});
+
+test("mid-turn, the context shows the latest request's tokens, never ☀ 0; turn.complete records the reading", async ($, on) => {
+  const w = world(on, { usage: { startedAt: NOW, context: { tokens: 0, window: 1_000_000, percent: 0 }, rateLimits: LIMITS, cost: { usd: 0 } } });
+  await start($);
+  // Before any request: the empty reading.
+  // Turn 1's first request: 300 + 98,000 + 1,700 = 100k of prompt, before turn.complete.
+  await step($);
+  for (const surface of SURFACES) {
+    const ui = await band($, surface);
+    const all = await texts(ui);
+    expect(all).toContain("100k");
+    expect(all).not.toMatch(/(☀|☁) 0\b/);
+    await ui.unmount();
+  }
+  // A bigger request in the same turn moves it again.
+  w.stepUsage = { ...HIT, cache_read_input_tokens: 209_000 };
+  await step($);
+  let ui = await band($, "terminal");
+  expect(await texts(ui)).toContain("211k");
+  await ui.unmount();
+  // The turn ends: the official reading takes over, with its sparkline.
+  w.usage = { ...w.usage, context: { tokens: 212_000, window: 1_000_000, percent: 21 } };
+  await complete($);
+  ui = await band($, "terminal");
+  const row = await texts(ui);
+  expect(row).toContain("212k");
+  expect(row).not.toContain("211k");
+  await ui.unmount();
+});
+
+test("cache-bust autopsy: count, rewrite cost and last cause in the Cache card and the expanded card; the cold-compact nudge", async ($, on) => {
+  const w = world(on, { usage: { startedAt: NOW, context: { tokens: 150_000, window: 1_000_000, percent: 15 }, rateLimits: LIMITS, cost: { usd: 4.32 } } });
+  await start($, "desktop");
+  await measure($, { context: { tokens: 150_000, window: 1_000_000, percent: 15 } });
+  await step($);
+  await complete($);
+  // Two hours idle: the cache lapses; the next request writes it all again.
+  await w.clock.advance(2 * HOUR);
+  w.stepUsage = { input_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 149_000, output_tokens: 400 };
+  await step($);
+  await complete($);
+  let ui = await band($, "desktop", { bodyColumns: 130 });
+  let all = await texts(ui);
+  expect(all).toMatch(/Cache busts: 1 · ≈ \$\d+\.\d\d rewritten · last: lapsed/);
+  await ui.unmount();
+  // Idle again past the lifetime: cold, above 120k: the nudge, beside Compact and in the cache card.
+  await w.clock.advance(2 * HOUR);
+  await hud($, "expand");
+  for (const surface of SURFACES) {
+    ui = await band($, surface);
+    all = await texts(ui);
+    expect(all).toMatch(/Cache is cold — best moment to Compact before your next turn \(avoids ≈ \$\d+\.\d\d rewrite\)\./);
+    expect(all).toMatch(/Cache busts: 1/);
+    // Read-only: a hint, not a press.
+    expect(w.ran).toEqual([]);
+    await ui.unmount();
+  }
+});
+
+test("heavy turn: 15 requests in one turn warn in amber, in the Context and Cost cards and the card; a normal turn clears it", async ($, on) => {
+  const w = world(on);
+  await start($, "desktop");
+  await measure($);
+  for (let i = 0; i < 15; i++) await step($);
+  // Mid-turn: the warning is already there.
+  let ui = await band($, "desktop", { bodyColumns: 130 });
+  expect(await texts(ui)).toMatch(/⚠ Heavy turn: 15 steps/);
+  await ui.unmount();
+  w.usage = { ...w.usage, cost: { usd: 9.5 } };
+  await complete($);
+  await hud($, "expand");
+  for (const surface of SURFACES) {
+    ui = await band($, surface);
+    const all = await texts(ui);
+    expect(all).toMatch(/⚠ Heavy turn: 15 steps · .*≈ \$5\.18/);
+    const warn = ((await ui.findAll({ type: "Text" })) as any[]).find((t) => /^⚠ Heavy turn/.test(t.text) && t.props.color);
+    expect(warn?.props.color).toBe("warning");
+    await ui.unmount();
+  }
+  // A normal turn: one request, small cost.
+  w.usage = { ...w.usage, cost: { usd: 9.6 } };
+  await step($);
+  await complete($);
+  ui = await band($, "desktop", { bodyColumns: 130 });
+  expect(await texts(ui)).not.toContain("Heavy turn");
+  await ui.unmount();
+});
+
+test("heavy turn: +40k of context in one turn is enough", async ($, on) => {
+  const w = world(on);
+  await start($);
+  await measure($);
+  await step($);
+  w.usage = { ...w.usage, context: { tokens: 160_000, window: 1_000_000, percent: 16 } };
+  await complete($);
+  const ui = await band($, "terminal");
+  await ui.press({ key: "toggle" });
+  expect(await texts(ui)).toMatch(/⚠ Heavy turn: 1 step · \+53k/);
+  await ui.unmount();
+});
+
+test("spend by effort and the output and thinking share, in the Cost and Models cards and the card's Session", async ($, on) => {
+  const w = world(on);
+  await start($, "desktop");
+  await measure($);
+  await step($, { effort: "xhigh" });
+  await step($, { effort: "xhigh" });
+  await step($, { effort: "medium" });
+  await complete($);
+  const ui = await band($, "desktop", { bodyColumns: 130 });
+  const all = await texts(ui);
+  expect(all).toMatch(/By effort: xhigh ≈ \$\d+\.\d\d \((6[67])%\) · med ≈ \$\d+\.\d\d \((3[34])%\)/);
+  expect(all).toMatch(/Output & thinking: \d+% of cost \(< 1% of tokens\)/);
+  await ui.unmount();
+  await hud($, "expand");
+  for (const surface of SURFACES) {
+    const card = await band($, surface);
+    expect(await texts(card)).toMatch(/By effort: xhigh/);
+    await card.unmount();
+  }
+});
+
+test("none of the insights is stored: the session entry keeps its v1.0.0 fields", async ($, on) => {
+  const w = world(on);
+  await busyDay($, w);
+  for (let i = 0; i < 15; i++) await step($, { effort: "xhigh" });
+  await complete($);
+  const entry = JSON.parse(w.writes["turns:session-1"].at(-1) as string);
+  expect(Object.keys(entry)).toEqual(["v", "at", "readings", "cache", "compacted", "seenTtl", "saved", "lastPrompt", "lastPrompt5h", "team", "main", "mainEffort"]);
+  expect(JSON.stringify(entry)).not.toMatch(/Heavy|busts|byEffort|outUsd/);
+});
+
+test("heavy turn: ≈ $5 alone is enough, mid-turn too; a light turn shows nothing", async ($, on) => {
+  const w = world(on);
+  await start($, "desktop");
+  await measure($);
+  // A light turn: one request, a small context gain, a few cents.
+  await step($);
+  w.usage = { ...w.usage, context: { tokens: 110_000, window: 1_000_000, percent: 11 }, cost: { usd: 4.4 } };
+  await complete($);
+  let ui = await band($, "desktop", { bodyColumns: 130 });
+  expect(await texts(ui)).not.toContain("Heavy turn");
+  await ui.unmount();
+  // Three requests, each with 100k of output: over $5 at list prices, few steps, no context growth.
+  w.stepUsage = { input_tokens: 300, cache_read_input_tokens: 109_000, cache_creation_input_tokens: 700, output_tokens: 100_000 };
+  for (let i = 0; i < 3; i++) await step($);
+  ui = await band($, "desktop", { bodyColumns: 130 });
+  const all = await texts(ui);
+  expect(all).toMatch(/⚠ Heavy turn: 3 steps · ≈ \$\d+\.\d\d/);
+  // In the Cost card too, not only the Context card.
+  const costCard = await ui.find({ type: "Box", key: "cost" });
+  expect(JSON.stringify(costCard)).toContain("Heavy turn");
+  await ui.unmount();
+});
+
+test("heavy turn: no false warning on a session's first turn, which has no reading to start from", async ($, on) => {
+  const w = world(on, { usage: { startedAt: NOW, context: { tokens: 0, window: 1_000_000, percent: 0 }, rateLimits: LIMITS, cost: { usd: 0 } } });
+  await start($);
+  await step($);
+  let ui = await band($, "terminal");
+  expect(await texts(ui)).not.toContain("Heavy turn");
+  await ui.unmount();
+  w.usage = { ...w.usage, context: { tokens: 100_500, window: 1_000_000, percent: 10 }, cost: { usd: 0.4 } };
+  await complete($);
+  await hud($, "expand");
+  ui = await band($, "terminal");
+  expect(await texts(ui)).not.toContain("Heavy turn");
+  await ui.unmount();
+});
+
+test("a subagent's requests move neither the live context nor the heavy-turn count", async ($, on) => {
+  const w = world(on);
+  withAgent(w);
+  await start($, "desktop");
+  await measure($);
+  await step($);
+  w.stepUsage = { input_tokens: 5_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 100 };
+  for (let i = 0; i < 20; i++) await step($, { agentId: "a1", model: "claude-haiku-5-5", effort: "medium" });
+  const ui = await band($, "desktop", { bodyColumns: 130 });
+  const all = await texts(ui);
+  // The main thread's live context (100k), not the subagent's 5k prompt.
+  expect(all).toContain("100k");
+  expect(all).not.toContain("Heavy turn");
+  await ui.unmount();
+});
+
+test("after /model the live context waits for the turn's reading instead of using the old window", async ($, on) => {
+  const w = world(on, { usage: { startedAt: NOW, context: { tokens: 180_000, window: 200_000, percent: 90 }, rateLimits: LIMITS, cost: { usd: 1 } } });
+  await start($);
+  w.stepUsage = { input_tokens: 300, cache_read_input_tokens: 178_000, cache_creation_input_tokens: 1_700, output_tokens: 500 };
+  await step($, { model: "claude-sonnet-5-5" });
+  w.usage = { ...w.usage, context: { tokens: 181_000, window: 200_000, percent: 91 } };
+  await complete($);
+  // /model to a 1M model: a 250k prompt would read 125% of the old window.
+  w.stepUsage = { input_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 249_700, output_tokens: 500 };
+  await step($, { model: "claude-opus-5-5" });
+  let ui = await band($, "terminal");
+  let row = await texts(ui);
+  expect(row).not.toMatch(/125%|250k/);
+  expect(row).toContain("181k");
+  await ui.unmount();
+  w.usage = { ...w.usage, context: { tokens: 250_000, window: 1_000_000, percent: 25 } };
+  await complete($);
+  ui = await band($, "terminal");
+  row = await texts(ui);
+  expect(row).toContain("250k");
+  await ui.unmount();
+});
+
+test("weekly-only plan: the day budget follows the 7d switch, on the desktop as in the terminal", async ($, on) => {
+  const week = [{ kind: "seven_day", percentUsed: 59, resetsAt: iso(3 * DAY) }];
+  const w = world(on, { usage: { startedAt: NOW, context: CONTEXT, rateLimits: week, cost: { usd: 4.32 } } });
+  await start($, "desktop");
+  await measure($, { rateLimits: week });
+  let ui = await band($, "desktop", { bodyColumns: 200 });
+  expect((await rowsOf(ui))[0]).toEqual(["context", "day", "gauge-seven_day"]);
+  await ui.unmount();
+  // The 5h switch has nothing to hide here.
+  await hud($, "toggle 5h");
+  ui = await band($, "desktop", { bodyColumns: 200 });
+  expect((await rowsOf(ui)).flat()).toContain("day");
+  await ui.unmount();
+  await hud($, "toggle 5h");
+  await hud($, "toggle 7d");
+  ui = await band($, "desktop", { bodyColumns: 200 });
+  const keys = (await rowsOf(ui)).flat();
+  expect(keys).not.toContain("day");
+  expect(keys).not.toContain("gauge-seven_day");
+  await ui.unmount();
+  const row = await band($, "terminal");
+  expect(await texts(row)).not.toMatch(/\/day/);
+  await row.unmount();
+  expect(w.ran).toEqual([]);
+});
+
+test("the card's last switch on is refused with a toast; another session's stored choice never blocks a valid press", async ($, on) => {
+  let other = false;
+  const onlyCache = { context: false, fiveHour: false, sevenDay: false, cache: true, cost: false, saved: false, models: false };
+  on("store.get", { key: /^prefs$/ }, (_$: any, e: any, next: any) => (other ? { value: onlyCache } : next(e)));
+  const w = world(on);
+  await busyDay($, w);
+  await hud($, "expand");
+  // Another session stored "cache only"; this one shows all seven. Hiding Cache here is valid.
+  other = true;
+  let ui = await band($, "desktop", { bodyColumns: 130 });
+  await ui.press({ key: "pill-cache" });
+  expect(w.toasts).not.toContain("At least one pill stays on: switch another one on first.");
+  expect(JSON.parse(w.prefs.at(-1) as string)).toEqual({ ...SEVEN, cache: false });
+  await ui.unmount();
+  other = false;
+  // Down to one pill in this session, then a press on it: refused, with a toast.
+  for (const name of ["context", "5h", "7d", "cost", "saved"]) await hud($, `toggle ${name}`);
+  ui = await band($, "desktop", { bodyColumns: 130 });
+  await ui.press({ key: "pill-models" });
+  expect(w.toasts).toContain("At least one pill stays on: switch another one on first.");
+  expect((await ui.find({ type: "Button", key: "pill-models" }))?.props.label).toBe("✓ Models");
+  await ui.unmount();
 });

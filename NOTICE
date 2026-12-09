@@ -11,8 +11,9 @@ timers removed (one display tick left, alive only while the prompt cache is warm
 the desktop pills, pictures and hover cards kept, their words in theme colours and
 their fixed colours set to read on light and dark pages; a collapsed row and an
 expandable card, with capsule bars in the desktop app; the desktop pills on two
-lines (context and limits; cache, cost, savings and models), with switches for the
-bottom ones; a manual Compact button; the /hud command; the engine's own
+lines (context and limits; cache, cost, savings and models), with switches for every
+pill, presets and a one-row layout when the chosen pills fit (v1.1.0); live
+mid-turn context, cache-bust, heavy-turn and effort insights (v1.1.0); a manual Compact button; the /hud command; the engine's own
 prompt-cache figures read first; English by default; /clear and /resume handled.
 
 The NOTICE of augiefra/claude-mods follows, unchanged.

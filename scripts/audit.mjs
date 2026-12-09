@@ -49,6 +49,8 @@ const ZERO = [
   ["prompt or turn.start hook", /on\(\s*["'`](turn\.start|prompt\.)/],
   ["direct session action", /\$\.session\.(compact|append|send|authorize|info|submit)\(/],
   ["text left for the model (context key)", /(^|[{,(]\s*)context\s*:|[{,]\s*context\s*[,}]/],
+  // The same key spelled another way: quoted, computed, set on an object, or split into parts.
+  ["text left for the model (context key, other spelling)", /["'`]context["'`]\s*:|\[\s*["'`]context["'`]\s*\]\s*:|\.context\s*=(?!=)|["'`]con["'`]\s*\+|\\x63ontext|\\u0063ontext|\bcontext\s*\]\s*=/],
   // Compaction and timers.
   ["auto-compact names", /autoCompact|watchAuto|compactNow|autoCompactAt/i],
   ["percent threshold compact", /percent[^\n]*(>=|>)[^\n]*compact|compact[^\n]*(>=|>)[^\n]*percent/i],
@@ -96,8 +98,22 @@ const STORE_SETS = [
 const TURNS_FIELDS = ["v: TURNS_VERSION,", "at: await $.clock.now(),", "readings,", "cache,", "compacted,", "seenTtl,", "saved: savedUsd,", "lastPrompt,", "lastPrompt5h,", "team,", "main: mainTotals,", "mainEffort,"];
 // The only values the session entry's key ever takes: none, or turns:<this session's id>.
 const TURNS_KEY_LINES = ["let turnsKey = null;", "turnsKey = null;", "turnsKey = TURNS_PREFIX + (await $.session.id());"];
-// The one shape that reaches the "prefs" key: four booleans, nothing else.
-const PREFS_BODY = "  return { cache: p?.cache !== false, cost: p?.cost !== false, saved: p?.saved !== false, models: p?.models !== false };";
+// The one shape that reaches the "prefs" key: seven booleans, nothing else.
+const PREFS_BODY = "  return { context: p?.context !== false, fiveHour: p?.fiveHour !== false, sevenDay: p?.sevenDay !== false, cache: p?.cache !== false, cost: p?.cost !== false, saved: p?.saved !== false, models: p?.models !== false };";
+// The only code lines where a key named "context" may stand: the seven pill switches (their
+// default, their /hud words, the two presets, their names in three languages, prefsOf). Each is
+// matched whole; a "context" key on any other line still fails, as a hook's answer could carry
+// text for the model under it.
+const CONTEXT_KEY_LINES = [
+  "const pillsShown = atom({ plugin: \"token-usage-hub\", key: \"pills\" }, { context: true, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: true });",
+  "const PILL_WORDS = { context: \"context\", fiveHour: \"5h\", sevenDay: \"7d\", cache: \"cache\", cost: \"cost\", saved: \"saved\", models: \"models\" };",
+  "lean: { context: false, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: false },",
+  "all: { context: true, fiveHour: true, sevenDay: true, cache: true, cost: true, saved: true, models: true },",
+  "pillNames: { context: \"Context\", fiveHour: \"5h\", sevenDay: \"7d\", cache: \"Cache\", cost: \"Cost\", saved: \"Saved\", models: \"Models\" },",
+  "pillNames: { context: \"Contexte\", fiveHour: \"5 h\", sevenDay: \"7 j\", cache: \"Cache\", cost: \"Coût\", saved: \"Économies\", models: \"Modèles\" },",
+  "pillNames: { context: \"Контекст\", fiveHour: \"5ч\", sevenDay: \"7д\", cache: \"Кэш\", cost: \"Стоимость\", saved: \"Экономия\", models: \"Модели\" },",
+  "return { context: p?.context !== false, fiveHour: p?.fiveHour !== false, sevenDay: p?.sevenDay !== false, cache: p?.cache !== false, cost: p?.cost !== false, saved: p?.saved !== false, models: p?.models !== false };"
+];
 
 let failed = 0;
 const fail = (msg) => {
@@ -113,12 +129,22 @@ for (const rel of [MODULE, "hooks/hooks.json"]) {
     lines.forEach((line, i) => {
       if (!re.test(line)) return;
       if (isComment(line)) console.log(`note ${rel}:${i + 1} [${name}] in a comment: ${line.trim().slice(0, 110)}`);
+      else if (name === "text left for the model (context key)" && CONTEXT_KEY_LINES.includes(line.trim())) console.log(`note ${rel}:${i + 1} [${name}] allowed pill-switch line`);
       else if (name === "URL" && line.trim() === SVG_NS_LINE) console.log(`note ${rel}:${i + 1} [${name}] allowed SVG namespace name: ${line.trim()}`);
       else fail(`${rel}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`);
     });
   }
 }
 ok("no forbidden pattern on a code line");
+// Each allowed pill-switch line stands exactly once: a copy (inside a hook's answer, say) fails.
+{
+  const code = read(MODULE).filter((l) => !isComment(l)).map((l) => l.trim());
+  for (const want of CONTEXT_KEY_LINES) {
+    const n = code.filter((l) => l === want).length;
+    if (n !== 1) fail(`pill-switch line with a "context" key appears ${n} times, want 1: ${want.slice(0, 90)}`);
+  }
+  ok(`pill-switch lines with a "context" key: ${CONTEXT_KEY_LINES.length}, each exactly once`);
+}
 
 // 2. The module: exact counts, and the one path to Claude.
 {
@@ -189,10 +215,10 @@ ok("no forbidden pattern on a code line");
     if (!TURNS_KEY_LINES.includes(line.trim())) fail(`${MODULE}:${i + 1} turnsKey set to something else: ${line.trim()}`);
   });
   ok("turnsKey: null or turns:<session id> only");
-  // The prefs value: built by the one four-boolean prefsOf, never shadowed or rebound.
+  // The prefs value: built by the one seven-boolean prefsOf, never shadowed or rebound.
   const prefsDef = lines.findIndex((l) => /^function prefsOf\(p\) \{$/.test(l));
-  if (prefsDef < 0 || lines[prefsDef + 1] !== PREFS_BODY || lines[prefsDef + 2] !== "}") fail(`prefsOf is not exactly the four-boolean function (line ${prefsDef + 1})`);
-  else ok(`prefs: four booleans only (prefsOf at line ${prefsDef + 1})`);
+  if (prefsDef < 0 || lines[prefsDef + 1] !== PREFS_BODY || lines[prefsDef + 2] !== "}") fail(`prefsOf is not exactly the seven-boolean function (line ${prefsDef + 1})`);
+  else ok(`prefs: seven booleans only (prefsOf at line ${prefsDef + 1})`);
   const prefsUses = code.match(/\bprefsOf\b.?/g) ?? [];
   if (prefsUses.some((u) => u !== "prefsOf(")) fail(`prefsOf used other than as a call (shadowed, passed or rebound): ${prefsUses.filter((u) => u !== "prefsOf(").join(" ")}`);
   if ((code.match(/\b(const|let|var|function|class)\s+prefsOf\b|\bprefsOf\s*=/g) ?? []).length !== 1) fail("prefsOf is defined more than once");

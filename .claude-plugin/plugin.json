@@ -1,8 +1,8 @@
 {
   "name": "token-usage-hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "Token Usage Hub",
-  "description": "A passive usage HUD above the prompt: context weather, 5-hour and 7-day limits with pace, prompt-cache countdown, /model rewrite warning and subagent costs, expandable into a dashboard with a manual Compact button. No network, no polling, no file reads, no programs.",
+  "description": "A passive usage HUD above the prompt: context weather, 5-hour and 7-day limits with pace, prompt-cache countdown, /model rewrite warning and subagent costs, seven pill switches and a one-row lean preset, live mid-turn context, cache-bust, heavy-turn and effort insights, expandable into a dashboard with a manual Compact button. No network, no polling, no file reads, no programs.",
   "author": {
     "name": "anirudhraj-sharma",
     "url": "https://github.com/anirudhraj-sharma"
