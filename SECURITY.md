@@ -13,7 +13,7 @@ Every release keeps these; breaking one is a bug.
 5. **Read-only.** It never runs a command or compacts the conversation. `session.compact` is only observed, to record the new context size.
 6. **One timer.** A single `$.clock.every` refreshes the countdowns while the cache is warm and the bar is shown. No one-shot timers.
 
-`node scripts/audit.mjs` checks these statically on every push (zero `$.command.run`, zero `$.clock.after`, one `$.clock.every`, no `$.fs`, no assignment or destructuring of `$`, and a fixed shape for every store write). `claude plugin test .` checks them behaviourally.
+`node scripts/audit.mjs` checks these statically on every push (zero `$.command.run`, zero `$.clock.after`, one `$.clock.every`, no `$.fs`, no assignment or destructuring of `$`, and a fixed shape for every store write). `claude plugin test .` checks them behaviorally.
 
 ## Supported versions
 

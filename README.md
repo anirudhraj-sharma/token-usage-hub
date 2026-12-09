@@ -73,7 +73,7 @@ In a terminal the bar is a single line:
 
 Press **▲** to open it. The header holds the **Overview · Models · Bars** tabs and the **All · 30d · 7d** ranges.
 
-- **Overview:** total tokens with cost, messages, sessions, active days, peak hour and favourite model, next to a 26-week activity heatmap. Heatmap levels go by rank among your active days, so one huge day does not wash out the rest.
+- **Overview:** total tokens with cost, messages, sessions, active days, peak hour and favorite model, next to a 26-week activity heatmap. Heatmap levels go by rank among your active days, so one huge day does not wash out the rest.
 - **Models:** input, output, cache-read and cache-write tokens and cost per model for the range, with the total spent and what the cache saved.
 - **Bars:** a switch for each pill (six in a terminal, which has no Saved part), plus the **Desktop lean** and **All** presets. Changes apply at once and persist across sessions.
 
@@ -126,13 +126,13 @@ From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-us
 
 ```sh
 # Hash: pick your OS
-Get-FileHash hooks\token-usage-hub.mjs -Algorithm SHA256   # Windows (PowerShell)
+Get-FileHash hooks/token-usage-hub.mjs -Algorithm SHA256   # Windows (PowerShell)
 shasum -a 256 hooks/token-usage-hub.mjs                    # macOS
 sha256sum hooks/token-usage-hub.mjs                        # Linux
 
 claude plugin validate . --json    # uses.calls, hosts.named, hosts.unread
 node scripts/audit.mjs             # static rules; ends with AUDIT PASSED
-claude plugin test .               # 98 behavioural tests
+claude plugin test .               # 98 behavioral tests
 skillspector scan . --no-llm       # NVIDIA SkillSpector
 ```
 
