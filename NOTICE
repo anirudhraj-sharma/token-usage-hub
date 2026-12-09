@@ -1,0 +1,97 @@
+Token Usage Hub
+Copyright 2026 anirudhraj-sharma
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+hooks/token-usage-hub.mjs includes code adapted from token-weather-usage v3.20.0
+(augiefra/claude-mods at commit e14b505), Copyright 2026 Eric Cologni, licensed
+under the Apache License, Version 2.0.
+Changes: the GO pill and every reading of Claude's answers removed; the polling
+timers removed (one display tick left, alive only while the prompt cache is warm);
+the desktop pills, pictures and hover cards kept, their words in theme colours and
+their fixed colours set to read on light and dark pages; a collapsed row and an
+expandable card, with capsule bars in the desktop app; the desktop pills on two
+lines (context and limits; cache, cost, savings and models), with switches for the
+bottom ones; a manual Compact button; the /hud command; the engine's own
+prompt-cache figures read first; English by default; /clear and /resume handled.
+
+The NOTICE of augiefra/claude-mods follows, unchanged.
+
+----- begin NOTICE of augiefra/claude-mods -----
+claude-mods
+Copyright 2026 Eric Cologni
+
+token-weather-usage includes code adapted from the Token Weather example mod
+(context weather, context tokens, recent turns chart) in
+https://github.com/anthropics/claude-code-playground
+Copyright 2026 Anthropic PBC, licensed under the Apache License, Version 2.0.
+Changes: English and French labels, one-line layout, merged with the usage gauges below.
+
+The 5-hour and 7-day usage gauges were written for this mod after
+usage-meter by HolyGrail (https://github.com/HolyGrail/claude-mods/tree/main/plugins/usage-meter):
+same idea (gauges with an elapsed-time marker, a reading shared across
+sessions), without copying its code.
+
+The prompt cache block (share of the prompt read from the cache, time left
+before it lapses, missed and expired states) was written for this mod after
+prompt-cache-control by Daniel San (https://github.com/davila7/claude-code-templates,
+MIT): same idea (cache usage per request, an inferred lifetime and a
+countdown), without copying its code.
+
+The agents card's tool lines (each running agent's latest tool call) and last-batch
+receipt adapt code from agentpane by Anji Xu
+(https://github.com/xuanji86/claude-agentpane): latestBatch, batchReceipt and
+toolParts. Changes: a batch's cost, agents no list names (a workflow's) followed
+by their activity, English, French and Russian labels. agentpane is licensed
+under the MIT License:
+
+  MIT License
+
+  Copyright (c) 2026 Anji Xu
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+----- end NOTICE of augiefra/claude-mods -----
+
+The collapse toggle, the Compact button's deferral, the card layout and the bars
+of boxes in hooks/token-usage-hub.mjs are adapted from usage-quota v0.1.6
+(anantraghunath/claude-code-usage-quota-mod at commit 5444bb3). No network,
+file, process or auto-compact code of usage-quota is included. usage-quota is
+licensed under the MIT License:
+
+  MIT License
+
+  Copyright (c) 2026 Anant Raghunath
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

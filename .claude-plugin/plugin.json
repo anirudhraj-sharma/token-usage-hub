@@ -1,0 +1,31 @@
+{
+  "name": "token-usage-hub",
+  "version": "1.0.0",
+  "displayName": "Token Usage Hub",
+  "description": "A passive usage HUD above the prompt: context weather, 5-hour and 7-day limits with pace, prompt-cache countdown, /model rewrite warning and subagent costs, expandable into a dashboard with a manual Compact button. No network, no polling, no file reads, no programs.",
+  "author": {
+    "name": "anirudhraj-sharma",
+    "url": "https://github.com/anirudhraj-sharma"
+  },
+  "homepage": "https://github.com/anirudhraj-sharma/token-usage-hub",
+  "license": "Apache-2.0",
+  "keywords": ["mod", "usage", "rate-limits", "prompt-cache", "context"],
+  "engines": { "claude-code": ">=2.1.330" },
+  "network": { "hosts": [] },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Labels in English (en), French (fr) or Russian (ru). auto follows LC_ALL, LC_MESSAGES or LANG and falls back to English when they are unset.",
+      "options": ["en", "fr", "ru", "auto"],
+      "default": "en"
+    },
+    "weeklyPaceWorkdays": {
+      "type": "boolean",
+      "title": "Weekly pace on workdays",
+      "description": "Count Monday to Friday only (local time zone) when the 7-day limit is compared with the time elapsed: the bar's pace, the run-out warning and the daily budget.",
+      "default": false
+    }
+  }
+}

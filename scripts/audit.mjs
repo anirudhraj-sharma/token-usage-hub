@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 anirudhraj-sharma
+//
+// Static security audit for token-usage-hub. Plain Node.js, no dependencies, reads files only.
+//
+//   node scripts/audit.mjs            (from the repository root, or from anywhere)
+//   node scripts/audit.mjs <folder>   (audit another copy of the mod)
+//
+// It fails (exit code 1) when the mod's code could reach the network, run a program, read files,
+// read or send prompts and answers, compact by itself, or poll; it also checks that the only
+// path that can send anything to Claude is the Compact button. Hits in comments, tests and docs
+// are listed for a person to read, not failed. "FAIL" lines name the file and line.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repo = path.resolve(process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
+const MODULE = "hooks/token-usage-hub.mjs";
+const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").split(/\r?\n/);
+
+// A line is a comment line when it starts with // (after spaces). The module has no block
+// comments: a /* or */ on any line of it fails (step 2), so code cannot hide behind one.
+const isComment = (line) => /^\s*\/\//.test(line);
+
+// Patterns that must not appear on any code line of the module.
+const ZERO = [
+  // Network and telemetry.
+  ["fetch call", /\bfetch\s*\(/],
+  ["URL", /https?:\/\//],
+  ["socket/XHR/SSE", /WebSocket|XMLHttpRequest|EventSource/],
+  ["Anthropic API host", /api\.anthropic\.com/],
+  ["$.fs / $.http", /\$\.(fs|http)\./],
+  // Programs and files.
+  ["child_process", /child_process/],
+  ["exec/spawn call", /\b(exec|execSync|execFile|spawn|spawnSync)\s*\(/],
+  [".exec(", /\.exec\(/],
+  ["$.process", /\$\.process\./],
+  ["reg query", /reg(\.exe)?\s+query/i],
+  ["defaults read", /defaults\s+read/],
+  ["config.json", /(?<!ts)config\.json/],
+  ["APPDATA/USERPROFILE/credentials", /APPDATA|USERPROFILE|credentials/i],
+  // Token-count requests to the API.
+  ["countTokens", /countTokens/],
+  ["breakdown (token-count request)", /breakdown/],
+  // Prompts and answers: never read, never sent.
+  ["GO pill / answer parsing", /goPill|goList|goAnswer|goStep|asUser|\.answer\b/],
+  ["$.prompt", /\$\.prompt\./],
+  ["prompt or turn.start hook", /on\(\s*["'`](turn\.start|prompt\.)/],
+  ["direct session action", /\$\.session\.(compact|append|send|authorize|info|submit)\(/],
+  ["text left for the model (context key)", /(^|[{,(]\s*)context\s*:|[{,]\s*context\s*[,}]/],
+  // Compaction and timers.
+  ["auto-compact names", /autoCompact|watchAuto|compactNow|autoCompactAt/i],
+  ["percent threshold compact", /percent[^\n]*(>=|>)[^\n]*compact|compact[^\n]*(>=|>)[^\n]*percent/i],
+  ["setInterval/setTimeout", /setInterval|setTimeout/],
+  // Code loading, and reaching $ by a computed name (which would hide a call from these rules).
+  ["eval/new Function/dynamic import", /\beval\s*\(|new Function|import\s*\(/],
+  ["$ by computed name / Reflect", /\$\s*(\?\.)?\s*\[|Reflect\./],
+  // Options that keep state past the session, run commands mid-turn, or press buttons by key.
+  ["lasts/immediate/hotkey/autoFocus", /lasts|immediate|hotkey|autoFocus/],
+  // In SVG markup: a script, an embedded image or page, a link, an event attribute (always
+  // quoted), or a url() that is not a reference inside the same document.
+  ["SVG markup reaching out", /<(script|image|use|foreignObject|a)\b|href\s*=|\son[a-z]+\s*=\s*["'`]|url\((?!#)/i],
+];
+
+// The one allowed code line for the URL rule: the SVG namespace name every desktop picture must
+// carry. It is an identifier; nothing is fetched from it. Matched whole, nothing else on the line.
+const SVG_NS_LINE = 'const SVG_NS = "http://www.w3.org/2000/svg";';
+
+// Calls that must appear exactly this many times on code lines.
+const EXACT = [
+  ["$.command.run(", /\$\.command\.run\(/g, 1],
+  ["compactPress", /compactPress/g, 2],
+  ["$.clock.every(", /\$\.clock\.every\(/g, 1],
+  ["$.clock.after(", /\$\.clock\.after\(/g, 1],
+  ["$.store.set(", /\$\.store\.set\(/g, 4],
+];
+
+// The mod's own store holds these keys and no other: the shared limits, the week's readings,
+// one entry per session (turns:<id>), and the four pill switches.
+const STORE_KEYS = [
+  ['SHARED_KEY', '"limits"'],
+  ['WEEK_KEY', '"week"'],
+  ['TURNS_PREFIX', '"turns:"'],
+  ['PREFS_KEY', '"prefs"'],
+];
+// Each line that writes the store, whole (trimmed), as it must read: the key, then what is
+// written. Each appears exactly once, and no other line writes.
+const STORE_SETS = [
+  "await $.store.set(turnsKey, {",
+  "if (!stored || !(stored.at > at)) await $.store.set(SHARED_KEY, limits);",
+  "await $.store.set(WEEK_KEY, week);",
+  "await $.store.set(PREFS_KEY, prefsOf(next));",
+];
+// The session entry's fields, in order, between that first line and its closing "});".
+const TURNS_FIELDS = ["v: TURNS_VERSION,", "at: await $.clock.now(),", "readings,", "cache,", "compacted,", "seenTtl,", "saved: savedUsd,", "lastPrompt,", "lastPrompt5h,", "team,", "main: mainTotals,", "mainEffort,"];
+// The only values the session entry's key ever takes: none, or turns:<this session's id>.
+const TURNS_KEY_LINES = ["let turnsKey = null;", "turnsKey = null;", "turnsKey = TURNS_PREFIX + (await $.session.id());"];
+// The one shape that reaches the "prefs" key: four booleans, nothing else.
+const PREFS_BODY = "  return { cache: p?.cache !== false, cost: p?.cost !== false, saved: p?.saved !== false, models: p?.models !== false };";
+
+let failed = 0;
+const fail = (msg) => {
+  failed++;
+  console.log("FAIL " + msg);
+};
+const ok = (msg) => console.log("ok   " + msg);
+
+// 1. The module: the forbidden patterns on code lines; hits in comments are listed.
+for (const rel of [MODULE, "hooks/hooks.json"]) {
+  const lines = read(rel);
+  for (const [name, re] of ZERO) {
+    lines.forEach((line, i) => {
+      if (!re.test(line)) return;
+      if (isComment(line)) console.log(`note ${rel}:${i + 1} [${name}] in a comment: ${line.trim().slice(0, 110)}`);
+      else if (name === "URL" && line.trim() === SVG_NS_LINE) console.log(`note ${rel}:${i + 1} [${name}] allowed SVG namespace name: ${line.trim()}`);
+      else fail(`${rel}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`);
+    });
+  }
+}
+ok("no forbidden pattern on a code line");
+
+// 2. The module: exact counts, and the one path to Claude.
+{
+  const lines = read(MODULE);
+  const code = lines.filter((l) => !isComment(l)).join("\n");
+  for (const [name, re, want] of EXACT) {
+    const got = (code.match(re) ?? []).length;
+    if (got !== want) fail(`count ${name}: ${got}, want ${want}`);
+    else ok(`count ${name} = ${got}`);
+  }
+  // Nothing imported but the engine's own API: no dependencies.
+  const imports = lines.filter((l) => !isComment(l) && /^\s*import\b/.test(l));
+  for (const l of imports) if (!/from\s+["']claude-code["'];?\s*$/.test(l)) fail(`${MODULE}: import of something else than "claude-code": ${l.trim()}`);
+  ok(`imports: ${imports.length}, all from "claude-code"`);
+  // Every redraw request names the band.
+  lines.forEach((line, i) => {
+    if (isComment(line)) return;
+    for (const call of line.match(/\$\.ui\.invalidate\([^)]*\)/g) ?? []) if (call !== '$.ui.invalidate("ui.render")') fail(`${MODULE}:${i + 1} invalidate: ${call}`);
+  });
+  // $.command.run sits inside compactPress, which only the Compact button's onPress references.
+  const runLine = lines.findIndex((l) => !isComment(l) && /\$\.command\.run\(/.test(l));
+  const defLine = lines.findIndex((l) => /^function compactPress\(/.test(l));
+  const defEnd = lines.findIndex((l, i) => i > defLine && /^}/.test(l));
+  if (!(defLine >= 0 && runLine > defLine && runLine < defEnd)) fail(`$.command.run is not inside compactPress (run ${runLine + 1}, def ${defLine + 1}-${defEnd + 1})`);
+  else ok(`$.command.run at line ${runLine + 1} is inside compactPress (${defLine + 1}-${defEnd + 1})`);
+  const refs = lines.map((l, i) => [l, i]).filter(([l]) => !isComment(l) && /compactPress/.test(l) && !/^function compactPress\(/.test(l));
+  for (const [l, i] of refs) {
+    if (!/onPress:\s*\(\)\s*=>\s*compactPress\(\$\)/.test(l)) fail(`compactPress referenced outside onPress at ${i + 1}: ${l.trim()}`);
+    else ok(`compactPress used only in the Compact button's onPress (line ${i + 1})`);
+  }
+  if (runLine >= 0 && !/\$\.command\.run\(\{\s*command:\s*"compact"\s*\}\)/.test(lines[runLine])) fail(`command.run is not exactly {command:"compact"}: ${lines[runLine].trim()}`);
+  else ok(`$.command.run({ command: "compact" }) only`);
+
+  // No block comments: nothing can hide behind one; no template interpolation on a comment line
+  // (inside a multi-line template, such a line would run).
+  lines.forEach((line, i) => {
+    if (/\/\*|\*\//.test(line)) fail(`${MODULE}:${i + 1} block comment marker (code could hide behind it): ${line.trim().slice(0, 110)}`);
+    if (isComment(line) && line.includes("${")) fail(`${MODULE}:${i + 1} template interpolation on a comment line: ${line.trim().slice(0, 110)}`);
+  });
+  ok("no block comments; no interpolation on comment lines");
+
+  // The store: reached only as $.store.<get|set|keys|delete>( (no alias, no computed name, no
+  // optional call, no line split), four keys, each write exactly as listed.
+  const storeWords = (code.match(/\bstore\b/g) ?? []).length;
+  const storeCalls = (code.match(/\$\.store\.(get|set|keys|delete)\(/g) ?? []).length;
+  if (storeWords !== storeCalls) fail(`the store is reached ${storeWords - storeCalls} time(s) other than as $.store.<get|set|keys|delete>( (alias, destructuring, optional call or split line)`);
+  else ok(`store reached only as $.store.<method>( (${storeCalls} calls)`);
+  for (const [name, value] of STORE_KEYS) {
+    const defs = lines.filter((l) => !isComment(l) && new RegExp(`\\b${name}\\s*=`).test(l) && !new RegExp(`\\b${name}\\s*==`).test(l));
+    if (defs.length !== 1 || defs[0].trim() !== `const ${name} = ${value};`) fail(`store key ${name} is not exactly ${value}, set once: ${defs.map((l) => l.trim()).join(" | ") || "missing"}`);
+  }
+  ok(`store keys: ${STORE_KEYS.map(([, v]) => v).join(", ")}`);
+  const setLines = lines.map((l, i) => [l.trim(), i]).filter(([l, i]) => !isComment(lines[i]) && /store\.set/.test(l));
+  for (const [l, i] of setLines) if (!STORE_SETS.includes(l)) fail(`${MODULE}:${i + 1} unexpected store write: ${l}`);
+  for (const want of STORE_SETS) {
+    const n = setLines.filter(([l]) => l === want).length;
+    if (n !== 1) fail(`store write "${want}" appears ${n} times, want 1`);
+  }
+  ok("each store write is one of the four listed lines, each once");
+  // The session entry: its fields as listed, and its key only ever turns:<this session's id>.
+  const turnsAt = lines.findIndex((l) => l.trim() === STORE_SETS[0]);
+  const fields = [];
+  for (let i = turnsAt + 1; i > 0 && i < lines.length && lines[i].trim() !== "});"; i++) fields.push(lines[i].trim());
+  if (JSON.stringify(fields) !== JSON.stringify(TURNS_FIELDS)) fail(`session entry fields changed: ${fields.join(" ")}`);
+  else ok(`session entry fields: ${TURNS_FIELDS.length}, as listed`);
+  lines.forEach((line, i) => {
+    if (isComment(line) || !/\bturnsKey\s*=(?!=)/.test(line)) return;
+    if (!TURNS_KEY_LINES.includes(line.trim())) fail(`${MODULE}:${i + 1} turnsKey set to something else: ${line.trim()}`);
+  });
+  ok("turnsKey: null or turns:<session id> only");
+  // The prefs value: built by the one four-boolean prefsOf, never shadowed or rebound.
+  const prefsDef = lines.findIndex((l) => /^function prefsOf\(p\) \{$/.test(l));
+  if (prefsDef < 0 || lines[prefsDef + 1] !== PREFS_BODY || lines[prefsDef + 2] !== "}") fail(`prefsOf is not exactly the four-boolean function (line ${prefsDef + 1})`);
+  else ok(`prefs: four booleans only (prefsOf at line ${prefsDef + 1})`);
+  const prefsUses = code.match(/\bprefsOf\b.?/g) ?? [];
+  if (prefsUses.some((u) => u !== "prefsOf(")) fail(`prefsOf used other than as a call (shadowed, passed or rebound): ${prefsUses.filter((u) => u !== "prefsOf(").join(" ")}`);
+  if ((code.match(/\b(const|let|var|function|class)\s+prefsOf\b|\bprefsOf\s*=/g) ?? []).length !== 1) fail("prefsOf is defined more than once");
+  else ok("prefsOf defined once, only ever called");
+}
+
+// 3. The manifest: no network hosts declared; one module; URLs only for author and homepage.
+{
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, ".claude-plugin/plugin.json"), "utf8"));
+  if (!Array.isArray(manifest.network?.hosts) || manifest.network.hosts.length !== 0) fail(`plugin.json: network.hosts is not []`);
+  else ok("plugin.json: network.hosts = []");
+  const hooks = JSON.parse(fs.readFileSync(path.join(repo, "hooks/hooks.json"), "utf8"));
+  if (JSON.stringify(hooks) !== JSON.stringify({ modules: ["./token-usage-hub.mjs"] })) fail(`hooks.json: not exactly one module: ${JSON.stringify(hooks)}`);
+  else ok("hooks.json: one module, ./token-usage-hub.mjs");
+  for (const rel of [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]) {
+    read(rel).forEach((line, i) => {
+      if (/goPill/.test(line)) fail(`${rel}:${i + 1} goPill`);
+      if (/https?:\/\//.test(line) && !/"(url|homepage)"\s*:/.test(line)) fail(`${rel}:${i + 1} URL outside author/homepage: ${line.trim()}`);
+    });
+  }
+  ok(".claude-plugin checked");
+}
+
+// 4. No dependencies: no package manifest or installed packages in the repository.
+for (const rel of ["package.json", "package-lock.json", "node_modules"]) {
+  if (fs.existsSync(path.join(repo, rel))) fail(`${rel} exists: the mod has no dependencies`);
+}
+ok("no package.json, lock file or node_modules");
+
+// 5. Tests: hits listed for a look (a test names what it guards against).
+{
+  const rel = "tests/token-usage-hub.test.ts";
+  const lines = read(rel);
+  for (const [name, re] of ZERO) lines.forEach((line, i) => re.test(line) && console.log(`test ${rel}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`));
+}
+
+// 6. Docs: hits and URLs listed.
+for (const rel of ["README.md", "SECURITY.md", "NOTICE", "LICENSE"]) {
+  const lines = read(rel);
+  for (const [name, re] of ZERO) {
+    if (name === "URL") continue;
+    lines.forEach((line, i) => re.test(line) && console.log(`doc  ${rel}:${i + 1} [${name}]: ${line.trim().slice(0, 110)}`));
+  }
+  const urls = lines.flatMap((l, i) => (l.match(/https?:\/\/[^\s)>"'`]+/g) ?? []).map((u) => `${i + 1} ${u}`));
+  console.log(`doc  ${rel}: ${urls.length} URL(s)` + (urls.length ? "\n       " + urls.join("\n       ") : ""));
+}
+
+// 7. Hidden characters (invisible or direction marks) in the code and the docs.
+for (const rel of [MODULE, "tests/token-usage-hub.test.ts", "scripts/audit.mjs", "README.md", "SECURITY.md"]) {
+  const text = fs.readFileSync(path.join(repo, rel), "utf8");
+  const bad = [...text]
+    .map((c, i) => [c.codePointAt(0), i])
+    .filter(([cp]) => (cp < 32 && cp !== 10 && cp !== 13 && cp !== 9) || (cp >= 0x200b && cp <= 0x200f) || cp === 0x2028 || cp === 0x2029 || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp === 0xfeff);
+  if (bad.length) fail(`${rel}: ${bad.length} hidden character(s), first U+${bad[0][0].toString(16)} at ${bad[0][1]}`);
+  else ok(`${rel}: no hidden characters`);
+}
+
+console.log(failed ? `\nAUDIT FAILED: ${failed} problem(s)` : "\nAUDIT PASSED");
+process.exit(failed ? 1 : 0);

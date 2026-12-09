@@ -1,0 +1,25 @@
+# Runs the static security audit on every push and pull request.
+# No secrets, no package installs: the audit is plain Node.js with no dependencies.
+name: audit
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The module parses
+        run: node --check hooks/token-usage-hub.mjs
+      - name: Static security audit
+        run: node scripts/audit.mjs
+      - name: SHA-256 of the module (compare with README.md)
+        run: sha256sum hooks/token-usage-hub.mjs

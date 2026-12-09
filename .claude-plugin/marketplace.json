@@ -1,0 +1,12 @@
+{
+  "name": "token-usage-hub-local",
+  "owner": { "name": "anirudhraj-sharma" },
+  "metadata": { "description": "Token Usage Hub, installed from this folder." },
+  "plugins": [
+    {
+      "name": "token-usage-hub",
+      "source": "./",
+      "description": "A passive usage HUD above the prompt, expandable into a dashboard with a manual Compact button."
+    }
+  ]
+}
