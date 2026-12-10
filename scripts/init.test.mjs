@@ -34,6 +34,7 @@ import {
   parseArgs,
   plan,
   reuseNote,
+  safeDisplay,
   scan,
   summarize,
   validatePast,
@@ -115,7 +116,7 @@ async function run(argv, { env = {}, now = NOW, tmpSuffix } = {}) {
   const out = [];
   const err = [];
   const code = await main(argv, { env, now, tmpSuffix, out: (l) => out.push(l), err: (l) => err.push(l), homedir: path.join(os.tmpdir(), "tuh-no-home") });
-  return { code, out: out.join("\n"), err: err.join("\n") };
+  return { code, out: out.join("\n"), err: err.join("\n"), outLines: out, errLines: err };
 }
 
 const snapshot = (file) => ({ text: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs });
@@ -849,6 +850,117 @@ test("a link already at the temp name is not followed or removed: what it points
   assert.ok(fs.lstatSync(tmpName(file)).isSymbolicLink());
   assert.equal(snapshot(file).text, before.text);
   assert.deepEqual(fs.readdirSync(elsewhere), ["victim.txt"]);
+});
+
+test("the backup holds the exact bytes that were checked, byte for byte", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  // Bytes a text round trip could change: CRLF line ends, non-ASCII text, no final newline.
+  const original = Buffer.from('{\r\n  "prefs": { "note": "é ✓ 🙂" }\r\n}', "utf8");
+  fs.writeFileSync(file, original);
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+  assert.equal(r.code, 0, r.err);
+  const baks = fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith(".bak"));
+  assert.equal(baks.length, 1);
+  assert.ok(fs.readFileSync(path.join(path.dirname(file), baks[0])).equals(original), "the backup is the checked bytes");
+  assert.equal(fs.existsSync(tmpName(file)), false, "no temp file left");
+});
+
+test("the backup is readable and writable by its owner alone (0600)", async (t) => {
+  if (process.platform === "win32") return t.skip("permission bits are POSIX only");
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  fs.chmodSync(file, 0o644);
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"]);
+  assert.equal(r.code, 0, r.err);
+  const bak = fs.readdirSync(path.dirname(file)).find((n) => n.endsWith(".bak"));
+  assert.equal(fs.statSync(path.join(path.dirname(file), bak)).mode & 0o777, 0o600);
+});
+
+test("a link already at the backup's name stops the run: nothing is written through it", async (t) => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const before = snapshot(file);
+  // The name the backup would take at NOW; a link to a file that does not exist reads as free.
+  const name = `${file}.${new Date(NOW).toISOString().replace(/[:.]/g, "-")}.bak`;
+  const elsewhere = tmp();
+  const ghost = path.join(elsewhere, "ghost.txt");
+  if (!trySymlink(ghost, name)) return t.skip("this system does not allow symbolic links");
+  const r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /could not write the store \(EEXIST/);
+  assert.doesNotMatch(r.err, /A backup was saved/);
+  assert.equal(fs.existsSync(ghost), false, "nothing was created where the link points");
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+  assert.ok(fs.lstatSync(name).isSymbolicLink(), "the link stays");
+  assert.equal(snapshot(file).text, before.text);
+  assert.equal(fs.existsSync(tmpName(file)), false, "the temp file was never made");
+});
+
+// No raw control, separator or bidi character in any printed line (each output call is one line).
+const RAW = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+function printsClean(r) {
+  for (const l of [...r.outLines, ...r.errLines]) assert.ok(!RAW.test(l), `raw character in ${JSON.stringify(l)}`);
+}
+
+test("safeDisplay: control, separator and bidi characters become visible escapes; other text stays", () => {
+  assert.equal(safeDisplay("a\x1b[31mb"), "a\\x1b[31mb");
+  assert.equal(safeDisplay("\r\n\t"), "\\r\\n\\t");
+  assert.equal(safeDisplay("\x00\x07\x7f\x85\x9b"), "\\x00\\x07\\x7f\\x85\\x9b");
+  assert.equal(safeDisplay("x\u202ey\u2066z\u2069\u200e\u200f\u061c\u2028\u2029"), "x\\u202ey\\u2066z\\u2069\\u200e\\u200f\\u061c\\u2028\\u2029");
+  for (const plain of ["C:\\x\\token-usage-hub_a.json", "/srv/x/é ✓ 🙂.json", "≈ $1.20", "%COMSPEC% $(id) `w`"]) assert.equal(safeDisplay(plain), plain);
+  assert.equal(safeDisplay(42), "42");
+  assert.ok(!RAW.test(safeDisplay("\x1b\r\n\u202e\u009b")));
+});
+
+// Store names that try to steer a terminal: color, carriage return, line break, right-to-left
+// override, C1 CSI, isolates. Windows forbids C0 controls in file names but not C1 or Unicode marks.
+const ANY_NAMES = ["token-usage-hub_d\u202eevil.json", "token-usage-hub_e\u009b2Jcsi.json", "token-usage-hub_f\u2066iso\u2069.json"];
+const POSIX_NAMES = ["token-usage-hub_a\x1b[31mred.json", "token-usage-hub_b\rover.json", "token-usage-hub_c\nline.json"];
+const HOSTILE = process.platform === "win32" ? ANY_NAMES : [...POSIX_NAMES, ...ANY_NAMES];
+
+test("store names with control or bidi characters print escaped: the store list, the preview and the apply", async () => {
+  const { cfg, file } = newConfig();
+  simpleHistory(cfg);
+  const dir = path.dirname(file);
+  for (const n of HOSTILE) fs.writeFileSync(path.join(dir, n), "{}\n");
+  // Several stores: the list on stderr.
+  const many = await run(["--claude-dir", cfg]);
+  assert.equal(many.code, 1);
+  printsClean(many);
+  for (const n of HOSTILE) assert.ok(many.err.includes(safeDisplay(path.join(dir, n))), `listed escaped: ${safeDisplay(n)}`);
+  for (const esc of process.platform === "win32" ? ["\\u202e", "\\x9b", "\\u2066"] : ["\\x1b[31m", "\\r", "\\n", "\\u202e", "\\x9b", "\\u2066"]) assert.ok(many.err.includes(esc), esc);
+  // Each chosen with --store: the preview on stdout.
+  for (const n of HOSTILE) {
+    const target = path.join(dir, n);
+    const dry = await run(["--claude-dir", cfg, "--store", target]);
+    assert.equal(dry.code, 0, dry.err);
+    printsClean(dry);
+    assert.ok(dry.out.includes(`Store: ${safeDisplay(target)}`));
+  }
+  // The apply: its messages escaped, its file operations on the real name.
+  const target = path.join(dir, HOSTILE[0]);
+  const applied = await run(["--claude-dir", cfg, "--store", target, "--apply", "--confirm-closed"]);
+  assert.equal(applied.code, 0, applied.err);
+  printsClean(applied);
+  assert.ok(applied.out.includes(`Written: stats-past in ${safeDisplay(target)}`));
+  assert.match(applied.out, /^Backup: .*\.bak$/m);
+  assert.ok(JSON.parse(fs.readFileSync(target, "utf8"))["stats-past"], "the import is in the file of that name");
+});
+
+test("an option, a missing store or a config folder typed with control characters is echoed escaped", async () => {
+  const bad = await run(["--nope\x1b[2J"]);
+  assert.equal(bad.code, 2);
+  printsClean(bad);
+  assert.ok(bad.err.includes("--nope\\x1b[2J"));
+  const missing = await run(["--store", "gone\x1b]0;title\x07\r\n.json"]);
+  assert.equal(missing.code, 1);
+  printsClean(missing);
+  assert.ok(missing.err.includes("gone\\x1b]0;title\\x07\\r\\n.json"));
+  const noStore = await run(["--claude-dir", path.join(tmp(), "cfg\u202eevil\x1b[0m")]);
+  assert.equal(noStore.code, 1);
+  printsClean(noStore);
+  assert.ok(noStore.err.includes("cfg\\u202eevil\\x1b[0m"));
 });
 
 test("a store file that is a symbolic link is refused, and the file it points to is untouched", async (t) => {

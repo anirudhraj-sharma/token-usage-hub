@@ -345,8 +345,9 @@ ok("no package.json, lock file or node_modules");
   const INIT = "scripts/init.mjs";
   const INIT_TEST = "scripts/init.test.mjs";
   const INIT_IMPORTS = ["node:fs", "node:path", "node:os", "node:readline", "node:url", "node:crypto"];
-  const FS_READS = ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "createReadStream", "realpathSync", "accessSync", "opendirSync"];
-  const FS_WRITES = ["writeFileSync", "renameSync", "copyFileSync", "mkdirSync", "unlinkSync", "openSync"];
+  const FS_READS = ["readFileSync", "readdirSync", "statSync", "lstatSync", "fstatSync", "existsSync", "createReadStream", "realpathSync", "accessSync", "opendirSync"];
+  // No copyFileSync: a copy opens its source by name again, after any check of it (CWE-367).
+  const FS_WRITES = ["writeFileSync", "renameSync", "mkdirSync", "unlinkSync", "openSync"];
   // Neither a read nor a write: closing a descriptor, and the open flags.
   const FS_OTHER = ["closeSync", "constants"];
   const INIT_ZERO = [
@@ -404,14 +405,20 @@ ok("no package.json, lock file or node_modules");
       if (/\bfs\s*\[|=\s*fs\s*[;,)]|\}\s*=\s*fs\b/.test(line)) fail(`${INIT}:${i + 1} fs is aliased, destructured or indexed: ${line.trim().slice(0, 110)}`);
     });
     ok(`${INIT}: file system calls limited to reads (${FS_READS.join(", ")}) and writes (${FS_WRITES.join(", ")})`);
-    // No write may create or replace a file through a name something else already holds (CWE-377/59):
-    // a file is opened only with O_CREAT|O_EXCL, written only through that descriptor, the backup is
-    // copied with COPYFILE_EXCL, the temp name carries random bytes, and only a temp file this run
-    // created is removed. Each rule names the exact shape it accepts, and each must find its line.
+    // No write may create or replace a file through a name something else already holds (CWE-377/59),
+    // and the backup holds the bytes that were checked, never a second read by name (CWE-367): a file
+    // is opened only to create it exclusively (O_WRONLY|O_CREAT|O_EXCL) or to read it with O_NOFOLLOW;
+    // the store is read again once, through one descriptor, its bytes compared with the preview's; the
+    // backup is created exclusively at 0600 and gets those bytes; the temp file gets the new store and a
+    // random name; only a temp file this run created is removed. Each rule names the exact shape it
+    // accepts, and each must find its line.
     const EXCLUSIVE = [
-      ["fs.openSync( without O_CREAT and O_EXCL", /\bfs\.openSync\(/, (l) => /\bO_CREAT\b/.test(l) && /\bO_EXCL\b/.test(l)],
-      ["fs.writeFileSync( to a path, not to an exclusively opened descriptor", /\bfs\.writeFileSync\(/, (l) => /\bfs\.writeFileSync\(\s*fd\s*,/.test(l)],
-      ["fs.copyFileSync( without COPYFILE_EXCL", /\bfs\.copyFileSync\(/, (l) => /\bfs\.copyFileSync\([^)]*,\s*(1|fs\.constants\.COPYFILE_EXCL)\s*\)/.test(l)],
+      ["fs.openSync( that is neither an exclusive create nor a read-only open with O_NOFOLLOW", /\bfs\.openSync\(/, (l) => (/\bO_WRONLY\b/.test(l) && /\bO_CREAT\b/.test(l) && /\bO_EXCL\b/.test(l)) || (/\bO_RDONLY\b/.test(l) && /\bO_NOFOLLOW\b/.test(l) && !/\bO_(WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/.test(l))],
+      ["the backup not created exclusively, owner-only (0o600)", /\bfs\.openSync\(\s*backup\s*,/, (l) => /\bO_EXCL\b/.test(l) && /,\s*0o600\);\s*$/.test(l)],
+      ["fs.writeFileSync( of anything but the checked bytes to the backup or the new store to the temp file", /\bfs\.writeFileSync\(/, (l) => /^\s*fs\.writeFileSync\((bfd, held\.bytes|fd, p\.nextText)\);\s*$/.test(l)],
+      ["the store read again other than once, through one descriptor", /\breadStoreOnce\(storeFile\)/, (l) => /^\s*held = readStoreOnce\(storeFile\);\s*$/.test(l)],
+      ["the bytes read again not compared with the previewed text", /\bheld\.bytes\.equals\(/, (l) => /^\s*if \(!held\.bytes\.equals\(Buffer\.from\(storeText, "utf8"\)\) \|\| isLink\(storeFile\)\) \{\s*$/.test(l)],
+      ["the store read again without a regular-file check on the same descriptor", /\bfs\.fstatSync\(/, (l) => /^\s*const st = fs\.fstatSync\(fd\);\s*$/.test(l)],
       ["fs.unlinkSync( of anything but the temp file this run created", /\bfs\.unlinkSync\(/, (l) => /^\s*if \(tmpCreated\) fs\.unlinkSync\(tmp\);\s*$/.test(l)],
       ["a temp file name without random bytes and the process id", /init-tmp/, (l) => /randomBytes\(8\)/.test(l) && /process\.pid/.test(l)],
     ];
@@ -424,8 +431,22 @@ ok("no package.json, lock file or node_modules");
       });
       if (!seen) fail(`${INIT}: no line for the rule "${name}" (the write path changed: read it and update this rule)`);
     }
-    if (!lines.some((l) => !isComment(l) && /^\s*tmpCreated = true;\s*$/.test(l))) fail(`${INIT}: tmpCreated is never set after the exclusive open`);
-    ok(`${INIT}: files are created only exclusively (O_CREAT|O_EXCL, COPYFILE_EXCL), written only through that descriptor, with a random temp name, and only this run's temp file is removed`);
+    for (const [what, re] of [
+      ["tmpCreated is never set after the exclusive open", /^\s*tmpCreated = true;\s*$/],
+      ["the store read again is not checked to be a regular file", /^\s*if \(!st\.isFile\(\)\) throw new Error\("not a regular file"\);\s*$/],
+    ]) {
+      if (!lines.some((l) => !isComment(l) && re.test(l))) fail(`${INIT}: ${what}`);
+    }
+    lines.forEach((line, i) => !isComment(line) && /\bcopyFileSync\b/.test(line) && fail(`${INIT}:${i + 1} [copyFileSync opens its source by name again]: ${line.trim().slice(0, 110)}`));
+    ok(`${INIT}: files are created only exclusively (O_CREAT|O_EXCL), the store read again once through one descriptor, the backup (0600) written from those checked bytes, the temp file with a random name, and only this run's temp file removed`);
+    // Outside text (paths, file names, options as typed, error messages) reaches the terminal only
+    // through safeDisplay(), which escapes control and bidi characters (CWE-150): on a line that prints,
+    // none of these values and no path.* call is interpolated raw.
+    if (!lines.some((l) => /^export function safeDisplay\(text\) \{$/.test(l))) fail(`${INIT}: safeDisplay() is missing`);
+    const PRINTS = /\b(out|err)\(|\blines\.push\(|\bleft\s*\+?=/;
+    const RAW_TEXT = /\$\{\s*(storeFile|backup|tmp|f|e|e\.message|configDir|file|dir|argv\[[^\]]*\])\s*\}|\$\{\s*path\.\w+\(/;
+    lines.forEach((line, i) => !isComment(line) && PRINTS.test(line) && RAW_TEXT.test(line) && fail(`${INIT}:${i + 1} [outside text printed without safeDisplay()]: ${line.trim().slice(0, 110)}`));
+    ok(`${INIT}: printed paths, names and error messages go through safeDisplay()`);
     console.log(`note ${INIT}: ${writes.length} write call(s), to be read by a person (each must target the store file, its temp file or its backup):` + (writes.length ? "\n       " + writes.join("\n       ") : ""));
     const envs = new Set();
     lines.forEach((line) => !isComment(line) && [...line.matchAll(/process\.env(\.\w+|\[[^\]]*\])?/g)].forEach((m) => envs.add(m[0])));

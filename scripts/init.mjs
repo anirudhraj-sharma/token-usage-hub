@@ -626,7 +626,7 @@ export function previewLines(p, { storeFile, mode }) {
   const { stat, sessions } = p.scanned;
   const lines = [];
   lines.push(`Mode: ${mode === "apply" ? "APPLY" : "dry run (nothing is written)"}`);
-  lines.push(`Store: ${storeFile}`);
+  lines.push(`Store: ${safeDisplay(storeFile)}`);
   lines.push(`Read ${group(stat.files)} transcript files (${group(stat.subagentFiles)} subagent), ${group(stat.lines)} lines${stat.unreadable ? `; ${stat.unreadable} could not be read` : ""}.`);
   lines.push(`Sessions found: ${group(sessions.size)}. Skipped: ${group(p.skippedBy.live)} counted live (stats:<id> in the store; their history from before live counting is not imported either), ${group(p.skippedBy.folded)} already folded into stats-past.`);
   if (Number.isFinite(p.floor)) lines.push(`Live counting began ${new Date(p.floor).toLocaleString()}: ${group(p.built.left.atOrAfterLive)} replies at or after it are left out (the mod has them).`);
@@ -643,7 +643,7 @@ export function previewLines(p, { storeFile, mode }) {
     ["Date range", `${s.first || "-"} to ${s.last || "-"}`],
     ["Saved by cache", money(s.saved)],
   ];
-  for (const [k, v] of rows) lines.push(`  ${k.padEnd(15)}${v}`);
+  for (const [k, v] of rows) lines.push(`  ${k.padEnd(15)}${safeDisplay(v)}`);
   lines.push("");
   lines.push(`stats-past would be ${(Buffer.byteLength(JSON.stringify(p.past)) / 1024).toFixed(1)} KB; the whole store ${(p.bytes / 1024).toFixed(1)} KB of the 4 MiB the mod's store allows.`);
   return lines;
@@ -697,6 +697,20 @@ export function parseArgs(argv) {
   return o;
 }
 
+// The store, read through one descriptor: opened read-only and, where the system has O_NOFOLLOW (not
+// Windows, where isLink() is the check), never through a symbolic link; it must be a regular file. Its
+// bytes and permission bits come from that same descriptor, so they belong to one file.
+function readStoreOnce(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error("not a regular file");
+    return { bytes: fs.readFileSync(fd), mode: st.mode & 0o777 };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // A symbolic link at this path (not followed). A path that cannot be read is not a link here; the read
 // that follows reports it.
 function isLink(file) {
@@ -713,6 +727,20 @@ function uniqueBackup(store, now) {
     const p = `${store}.${stamp}${n ? `-${n}` : ""}.bak`;
     if (!fs.existsSync(p)) return p;
   }
+}
+
+// Text from outside the script (a path, a file name, an option as typed, an error message), made safe to
+// print: control characters (C0, DEL, C1), the line and paragraph separators and the marks that reorder
+// or isolate text (bidi) become visible escapes such as \x1b, \r, \n, \u202e, so a file name cannot move
+// the cursor, recolor, clear or reorder what the terminal shows. Display only: every file operation
+// uses the path as it is.
+const DISPLAY_ESCAPES = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+export function safeDisplay(text) {
+  return String(text).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (c) => {
+    const code = c.charCodeAt(0);
+    if (own(DISPLAY_ESCAPES, c)) return DISPLAY_ESCAPES[c];
+    return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+  });
 }
 
 // The command to run next, with --force when the preview used it. It never repeats a path: a value of
@@ -752,7 +780,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
   if (o.errors.length) {
-    for (const e of o.errors) err(`init: ${e}`);
+    for (const e of o.errors) err(`init: ${safeDisplay(e)}`);
     err("Run node scripts/init.mjs --help for the options.");
     return 2;
   }
@@ -769,13 +797,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (o.store) {
     storeFile = path.resolve(o.store);
     if (!fs.existsSync(storeFile)) {
-      err(`The store file ${storeFile} does not exist.`);
+      err(`The store file ${safeDisplay(storeFile)} does not exist.`);
       return 1;
     }
   } else {
     const found = findStores(configDir);
     if (found.length === 0) {
-      err(`No token-usage-hub store found in ${path.join(configDir, "plugins", "store")}.`);
+      err(`No token-usage-hub store found in ${safeDisplay(path.join(configDir, "plugins", "store"))}.`);
       err(`Launch Claude Code once with the token-usage-hub plugin loaded, then re-run: ${commandFor(o)}`);
       if (reuseNote(o)) err(reuseNote(o));
       err("(If your config folder is elsewhere, pass --claude-dir <path> or set CLAUDE_CONFIG_DIR.) Nothing was created or changed.");
@@ -783,7 +811,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
     if (found.length > 1) {
       err("More than one token-usage-hub store found:");
-      for (const f of found) err(`  ${f}`);
+      for (const f of found) err(`  ${safeDisplay(f)}`);
       err("Choose one with --store <file>.");
       return 1;
     }
@@ -793,7 +821,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   // so a write can never land on the file the link points to.
   const linked = isLink(storeFile);
   if (linked && o.apply) {
-    err(`The store file ${storeFile} is a symbolic link. The importer writes only a regular store file and does not follow links. Nothing was changed.`);
+    err(`The store file ${safeDisplay(storeFile)} is a symbolic link. The importer writes only a regular store file and does not follow links. Nothing was changed.`);
     err("Pass --store with the file the link points to, if that is the mod's store.");
     return 1;
   }
@@ -805,11 +833,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     store = JSON.parse(storeText);
     if (!store || typeof store !== "object" || Array.isArray(store)) throw new Error("not an object");
   } catch (e) {
-    err(`The store file ${storeFile} could not be read as a store (${e.message}). Nothing was changed.`);
+    err(`The store file ${safeDisplay(storeFile)} could not be read as a store (${safeDisplay(e.message)}). Nothing was changed.`);
     return 1;
   }
   if (!looksLikeStore(storeFile, store)) {
-    err(`${storeFile} does not look like a token-usage-hub store (its name is not token-usage-hub_<name>.json and it holds no stats keys). Nothing was changed.`);
+    err(`${safeDisplay(storeFile)} does not look like a token-usage-hub store (its name is not token-usage-hub_<name>.json and it holds no stats keys). Nothing was changed.`);
     return 1;
   }
 
@@ -823,11 +851,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   try {
     p = await plan({ configDir, storeText, store, now, force: o.force });
   } catch (e) {
-    err(`init: ${e.message}`);
+    err(`init: ${safeDisplay(e.message)}`);
     return 1;
   }
   if (!fs.existsSync(path.join(configDir, "projects"))) {
-    out(`No transcripts folder at ${path.join(configDir, "projects")}: nothing to read (check --claude-dir or CLAUDE_CONFIG_DIR).`);
+    out(`No transcripts folder at ${safeDisplay(path.join(configDir, "projects"))}: nothing to read (check --claude-dir or CLAUDE_CONFIG_DIR).`);
   }
   for (const l of previewLines(p, { storeFile, mode: o.apply ? "apply" : "dry" })) out(l);
   if (p.marker) out("Warning: an earlier import is recorded in this store; the history it holds will be counted again.");
@@ -848,7 +876,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     out("Nothing to import: no history is left after the exclusions. Nothing written.");
     return 0;
   }
-  if (fs.readFileSync(storeFile, "utf8") !== storeText || isLink(storeFile)) {
+  // The store is opened once more, and only once: its bytes must be exactly the ones previewed. The backup
+  // is written from those bytes, never by opening the store's name again, so a file put in its place
+  // meanwhile is never copied.
+  let held;
+  try {
+    held = readStoreOnce(storeFile);
+  } catch (e) {
+    err(`init: could not read the store again (${safeDisplay(e.message)}). Nothing written.`);
+    return 1;
+  }
+  if (!held.bytes.equals(Buffer.from(storeText, "utf8")) || isLink(storeFile)) {
     err("The store file changed while this ran (is Claude Code still open?). Nothing written; close it and run again.");
     return 1;
   }
@@ -857,13 +895,21 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   // random bytes), and it is created exclusively: if a file or a link already has that name, the open
   // fails and nothing is written through it.
   const tmp = path.join(path.dirname(storeFile), `${path.basename(storeFile)}.init-tmp-${process.pid}-${io.tmpSuffix ?? randomBytes(8).toString("hex")}`);
+  let backupCreated = false;
   let backedUp = false;
   let tmpCreated = false;
   try {
-    // The flag 1 is COPYFILE_EXCL: never overwrite an earlier backup.
-    fs.copyFileSync(storeFile, backup, 1);
+    // The backup is created exclusively (a file or link already at its name stops the run), readable and
+    // writable by you alone (0600), and holds the verified bytes.
+    const bfd = fs.openSync(backup, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    backupCreated = true;
+    try {
+      fs.writeFileSync(bfd, held.bytes);
+    } finally {
+      fs.closeSync(bfd);
+    }
     backedUp = true;
-    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, fs.statSync(storeFile).mode & 0o777);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, held.mode);
     tmpCreated = true;
     try {
       fs.writeFileSync(fd, p.nextText);
@@ -878,15 +924,16 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       // Only the temp file this run created; whatever already had its name stays, as do the store and the backup.
       if (tmpCreated) fs.unlinkSync(tmp);
     } catch {
-      left = ` A leftover ${tmp} can be deleted.`;
+      left = ` A leftover ${safeDisplay(tmp)} can be deleted.`;
     }
-    err(`init: could not write the store (${e.message}). The original is unchanged.${left}${backedUp ? ` A backup was saved: ${backup}` : ""}`);
+    if (backupCreated && !backedUp) left += ` An incomplete backup ${safeDisplay(backup)} can be deleted.`;
+    err(`init: could not write the store (${safeDisplay(e.message)}). The original is unchanged.${left}${backedUp ? ` A backup was saved: ${safeDisplay(backup)}` : ""}`);
     if (e.code === "EPERM" || e.code === "EBUSY" || e.code === "EACCES") err("The store file is probably open: close Claude Desktop and every Claude Code session, then run it again.");
     return 1;
   }
   out("");
-  out(`Backup: ${backup}`);
-  out(`Written: stats-past in ${storeFile}`);
+  out(`Backup: ${safeDisplay(backup)}`);
+  out(`Written: stats-past in ${safeDisplay(storeFile)}`);
   out("Open Claude Code: the card's Overview, Models and heatmap now include this history.");
   return 0;
 }
