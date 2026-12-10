@@ -914,10 +914,13 @@ test("safeDisplay: control, separator and bidi characters become visible escapes
 });
 
 // Store names that try to steer a terminal: color, carriage return, line break, right-to-left
-// override, C1 CSI, isolates. Windows forbids C0 controls in file names but not C1 or Unicode marks.
-const ANY_NAMES = ["token-usage-hub_d\u202eevil.json", "token-usage-hub_e\u009b2Jcsi.json", "token-usage-hub_f\u2066iso\u2069.json"];
+// override, C1 CSI, isolates, line separator. Windows forbids C0 controls in file names but not C1 or Unicode marks.
+const ANY_NAMES = ["token-usage-hub_d\u202eevil.json", "token-usage-hub_e\u009b2Jcsi.json", "token-usage-hub_f\u2066iso\u2069.json", "token-usage-hub_g\u2028sep.json"];
 const POSIX_NAMES = ["token-usage-hub_a\x1b[31mred.json", "token-usage-hub_b\rover.json", "token-usage-hub_c\nline.json"];
 const HOSTILE = process.platform === "win32" ? ANY_NAMES : [...POSIX_NAMES, ...ANY_NAMES];
+// A line break ends the store-name pattern's `.+`, so those names are never stores.
+const BROKEN = HOSTILE.filter((n) => /[\r\n\u2028\u2029]/.test(n));
+const LISTED = HOSTILE.filter((n) => !BROKEN.includes(n));
 
 test("store names with control or bidi characters print escaped: the store list, the preview and the apply", async () => {
   const { cfg, file } = newConfig();
@@ -928,15 +931,25 @@ test("store names with control or bidi characters print escaped: the store list,
   const many = await run(["--claude-dir", cfg]);
   assert.equal(many.code, 1);
   printsClean(many);
-  for (const n of HOSTILE) assert.ok(many.err.includes(safeDisplay(path.join(dir, n))), `listed escaped: ${safeDisplay(n)}`);
-  for (const esc of process.platform === "win32" ? ["\\u202e", "\\x9b", "\\u2066"] : ["\\x1b[31m", "\\r", "\\n", "\\u202e", "\\x9b", "\\u2066"]) assert.ok(many.err.includes(esc), esc);
+  for (const n of LISTED) assert.ok(many.err.includes(safeDisplay(path.join(dir, n))), `listed escaped: ${safeDisplay(n)}`);
+  for (const n of BROKEN) assert.ok(!many.err.includes(safeDisplay(n)), `a name with a line break is not a store: ${safeDisplay(n)}`);
+  for (const esc of process.platform === "win32" ? ["\\u202e", "\\x9b", "\\u2066"] : ["\\x1b[31m", "\\u202e", "\\x9b", "\\u2066"]) assert.ok(many.err.includes(esc), esc);
   // Each chosen with --store: the preview on stdout.
-  for (const n of HOSTILE) {
+  for (const n of LISTED) {
     const target = path.join(dir, n);
     const dry = await run(["--claude-dir", cfg, "--store", target]);
     assert.equal(dry.code, 0, dry.err);
     printsClean(dry);
     assert.ok(dry.out.includes(`Store: ${safeDisplay(target)}`));
+  }
+  // A name with a line break, chosen with --store: refused, the name escaped, the file untouched.
+  for (const n of BROKEN) {
+    const target = path.join(dir, n);
+    const refused = await run(["--claude-dir", cfg, "--store", target]);
+    assert.equal(refused.code, 1, refused.out);
+    printsClean(refused);
+    assert.ok(refused.err.includes(`${safeDisplay(target)} does not look like a token-usage-hub store`), refused.err);
+    assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
   }
   // The apply: its messages escaped, its file operations on the real name.
   const target = path.join(dir, HOSTILE[0]);
