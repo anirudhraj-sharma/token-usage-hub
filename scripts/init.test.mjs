@@ -897,6 +897,39 @@ test("a link already at the backup's name stops the run: nothing is written thro
   assert.equal(fs.existsSync(tmpName(file)), false, "the temp file was never made");
 });
 
+test("a link put at either name just before the file is made: no data goes through it, and the store stays", async (t) => {
+  for (const which of ["backup", "temp"]) {
+    const { cfg, file } = newConfig();
+    simpleHistory(cfg);
+    const before = snapshot(file);
+    const name = which === "temp" ? tmpName(file) : `${file}.${new Date(NOW).toISOString().replace(/[:.]/g, "-")}.bak`;
+    const ghost = path.join(tmp(), "ghost.txt");
+    if (!trySymlink(ghost, name)) return t.skip("this system does not allow symbolic links");
+    fs.unlinkSync(name);
+    // The importer has seen the name free; the link appears as it opens the file.
+    const open = fs.openSync;
+    let planted = false;
+    fs.openSync = (p, ...rest) => {
+      if (p === name) planted = trySymlink(ghost, name);
+      return open(p, ...rest);
+    };
+    let r;
+    try {
+      r = await run(["--claude-dir", cfg, "--apply", "--confirm-closed"], { tmpSuffix: SUFFIX });
+    } finally {
+      fs.openSync = open;
+    }
+    assert.ok(planted, `${which}: the link was put in place`);
+    assert.equal(r.code, 1, `${which}: ${r.out}`);
+    assert.match(r.err, /could not write the store \(EEXIST/);
+    assert.equal(fs.existsSync(ghost) ? fs.readFileSync(ghost, "utf8") : "", "", `${which}: no data where the link points`);
+    // Where the open went through the link (Windows), the empty file it made is mentioned.
+    assert.equal(r.err.includes(`An empty file may be left at ${safeDisplay(name)}`), fs.existsSync(ghost), r.err);
+    assert.ok(fs.lstatSync(name).isSymbolicLink(), `${which}: the link is not removed`);
+    assert.equal(snapshot(file).text, before.text);
+  }
+});
+
 // No raw control, separator or bidi character in any printed line (each output call is one line).
 const RAW = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 function printsClean(r) {

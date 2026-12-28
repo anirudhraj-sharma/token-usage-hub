@@ -407,18 +407,50 @@ ok("no package.json, lock file or node_modules");
     ok(`${INIT}: file system calls limited to reads (${FS_READS.join(", ")}) and writes (${FS_WRITES.join(", ")})`);
     // No write may create or replace a file through a name something else already holds (CWE-377/59),
     // and the backup holds the bytes that were checked, never a second read by name (CWE-367): a file
-    // is opened only to create it exclusively (O_WRONLY|O_CREAT|O_EXCL) or to read it with O_NOFOLLOW;
+    // is opened only to create it exclusively (O_WRONLY|O_CREAT|O_EXCL), in createNew() alone, or to read
+    // it with O_NOFOLLOW; createNew() is held to its exact lines, since O_EXCL alone follows a link to a
+    // missing file on Windows;
     // the store is read again once, through one descriptor, its bytes compared with the preview's; the
     // backup is created exclusively at 0600 and gets those bytes; the temp file gets the new store and a
     // random name; only a temp file this run created is removed. Each rule names the exact shape it
     // accepts, and each must find its line.
+    const CREATE_NEW = [
+      "function createNew(file, mode) {",
+      "  const taken = () => Object.assign(new Error(`EEXIST: file already exists, open '${file}'`), { code: \"EEXIST\" });",
+      "  if (fs.lstatSync(file, { throwIfNoEntry: false })) throw taken();",
+      "  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);",
+      "  try {",
+      "    const made = fs.fstatSync(fd, { bigint: true });",
+      "    const named = fs.lstatSync(file, { bigint: true });",
+      "    if (!named.isFile() || named.ino !== made.ino) throw taken();",
+      "  } catch (e) {",
+      "    fs.closeSync(fd);",
+      "    throw Object.assign(e, { empty: file });",
+      "  }",
+      "  return fd;",
+      "}",
+    ];
+    const made = lines.indexOf(CREATE_NEW[0]);
+    if (made < 0 || !CREATE_NEW.every((l, i) => lines[made + i] === l)) fail(`${INIT}: createNew() is missing or not the lines this audit was read against (update CREATE_NEW after reading the change)`);
+    // Both files come from createNew(), each used once, and each is marked as this run's only after that.
+    for (const pair of [
+      ["    const bfd = createNew(backup, 0o600);", "    backupCreated = true;"],
+      ["    const fd = createNew(tmp, held.mode);", "    tmpCreated = true;"],
+    ]) {
+      const at = lines.indexOf(pair[0]);
+      if (at < 0 || lines[at + 1] !== pair[1] || pair.some((l) => lines.filter((x) => x.trim() === l.trim()).length !== 1)) fail(`${INIT}: "${pair[0].trim()}" must be there once, with "${pair[1].trim()}" as the next line and nowhere else`);
+    }
+    for (const l of ["fs.writeFileSync(bfd, held.bytes);", "fs.writeFileSync(fd, p.nextText);"]) {
+      if (lines.filter((x) => x.trim() === l).length !== 1) fail(`${INIT}: "${l}" must be there once`);
+    }
     const EXCLUSIVE = [
       ["fs.openSync( that is neither an exclusive create nor a read-only open with O_NOFOLLOW", /\bfs\.openSync\(/, (l) => (/\bO_WRONLY\b/.test(l) && /\bO_CREAT\b/.test(l) && /\bO_EXCL\b/.test(l)) || (/\bO_RDONLY\b/.test(l) && /\bO_NOFOLLOW\b/.test(l) && !/\bO_(WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/.test(l))],
-      ["the backup not created exclusively, owner-only (0o600)", /\bfs\.openSync\(\s*backup\s*,/, (l) => /\bO_EXCL\b/.test(l) && /,\s*0o600\);\s*$/.test(l)],
+      ["a file created outside createNew()", /\bO_(WRONLY|RDWR|CREAT|EXCL)\b/, (l) => l === CREATE_NEW[3]],
+      ["createNew() used for anything but the backup, owner-only (0o600), and the temp file", /\bcreateNew\b/, (l) => l === CREATE_NEW[0] || /^\s*const (bfd = createNew\(backup, 0o600\)|fd = createNew\(tmp, held\.mode\));$/.test(l)],
       ["fs.writeFileSync( of anything but the checked bytes to the backup or the new store to the temp file", /\bfs\.writeFileSync\(/, (l) => /^\s*fs\.writeFileSync\((bfd, held\.bytes|fd, p\.nextText)\);\s*$/.test(l)],
       ["the store read again other than once, through one descriptor", /\breadStoreOnce\(storeFile\)/, (l) => /^\s*held = readStoreOnce\(storeFile\);\s*$/.test(l)],
       ["the bytes read again not compared with the previewed text", /\bheld\.bytes\.equals\(/, (l) => /^\s*if \(!held\.bytes\.equals\(Buffer\.from\(storeText, "utf8"\)\) \|\| isLink\(storeFile\)\) \{\s*$/.test(l)],
-      ["the store read again without a regular-file check on the same descriptor", /\bfs\.fstatSync\(/, (l) => /^\s*const st = fs\.fstatSync\(fd\);\s*$/.test(l)],
+      ["the store read again without a regular-file check on the same descriptor", /\bfs\.fstatSync\(/, (l) => /^\s*const st = fs\.fstatSync\(fd\);\s*$/.test(l) || l === CREATE_NEW[5]],
       ["fs.unlinkSync( of anything but the temp file this run created", /\bfs\.unlinkSync\(/, (l) => /^\s*if \(tmpCreated\) fs\.unlinkSync\(tmp\);\s*$/.test(l)],
       ["a temp file name without random bytes and the process id", /init-tmp/, (l) => /randomBytes\(8\)/.test(l) && /process\.pid/.test(l)],
     ];
@@ -438,7 +470,7 @@ ok("no package.json, lock file or node_modules");
       if (!lines.some((l) => !isComment(l) && re.test(l))) fail(`${INIT}: ${what}`);
     }
     lines.forEach((line, i) => !isComment(line) && /\bcopyFileSync\b/.test(line) && fail(`${INIT}:${i + 1} [copyFileSync opens its source by name again]: ${line.trim().slice(0, 110)}`));
-    ok(`${INIT}: files are created only exclusively (O_CREAT|O_EXCL), the store read again once through one descriptor, the backup (0600) written from those checked bytes, the temp file with a random name, and only this run's temp file removed`);
+    ok(`${INIT}: files are created only by createNew() (O_CREAT|O_EXCL, and never written through a link that holds the name), the store read again once through one descriptor, the backup (0600) written from those checked bytes, the temp file with a random name, and only this run's temp file removed`);
     // Outside text (paths, file names, options as typed, error messages) reaches the terminal only
     // through safeDisplay(), which escapes control and bidi characters (CWE-150): on a line that prints,
     // none of these values and no path.* call is interpolated raw.

@@ -72,6 +72,7 @@ export const PRICES = {
   "claude-mythos-5-1": { input: 10, read: 0.25 },
   "claude-fable-5": { input: 10, read: 1 },
   "claude-mythos-5": { input: 10, read: 1 },
+  "claude-opus-5-6": { input: 4, read: 0.2 },
   "claude-opus-5-5": { input: 4, read: 0.2 },
   "claude-opus-5": { input: 5, read: 0.5 },
   "claude-opus-4-8": { input: 5, read: 0.5 },
@@ -80,6 +81,7 @@ export const PRICES = {
   "claude-opus-4-5": { input: 5, read: 0.5 },
   "claude-opus-4-1": { input: 15, read: 1.5 },
   "claude-opus-4": { input: 15, read: 1.5 },
+  "claude-sonnet-5-6": { input: 2, read: 0.1 },
   "claude-sonnet-5-5": { input: 2, read: 0.1 },
   "claude-sonnet-5": { input: 2, read: 0.2 },
   "claude-sonnet-4-6": { input: 3, read: 0.3 },
@@ -721,6 +723,26 @@ function isLink(file) {
   }
 }
 
+// Creates a file under a name nothing holds yet and returns its descriptor. O_EXCL alone does not do that
+// on Windows: there, an exclusive open of a link whose target is missing creates the target. So a name
+// already taken, by a link too, is refused first; and once open, the name must be a plain file, the very
+// one opened, or the descriptor is closed with nothing written (a link put there between the two steps).
+// What that open made is empty and is not removed, since the name may be someone else's: the error says so.
+function createNew(file, mode) {
+  const taken = () => Object.assign(new Error(`EEXIST: file already exists, open '${file}'`), { code: "EEXIST" });
+  if (fs.lstatSync(file, { throwIfNoEntry: false })) throw taken();
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
+  try {
+    const made = fs.fstatSync(fd, { bigint: true });
+    const named = fs.lstatSync(file, { bigint: true });
+    if (!named.isFile() || named.ino !== made.ino) throw taken();
+  } catch (e) {
+    fs.closeSync(fd);
+    throw Object.assign(e, { empty: file });
+  }
+  return fd;
+}
+
 function uniqueBackup(store, now) {
   const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
   for (let n = 0; ; n++) {
@@ -892,8 +914,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
   const backup = uniqueBackup(storeFile, now);
   // The temp file sits beside the store under a name nobody can guess beforehand (the process id and 8
-  // random bytes), and it is created exclusively: if a file or a link already has that name, the open
-  // fails and nothing is written through it.
+  // random bytes), and createNew() makes it: if a file or a link already has that name, it stops and
+  // nothing is written through it.
   const tmp = path.join(path.dirname(storeFile), `${path.basename(storeFile)}.init-tmp-${process.pid}-${io.tmpSuffix ?? randomBytes(8).toString("hex")}`);
   let backupCreated = false;
   let backedUp = false;
@@ -901,7 +923,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   try {
     // The backup is created exclusively (a file or link already at its name stops the run), readable and
     // writable by you alone (0600), and holds the verified bytes.
-    const bfd = fs.openSync(backup, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    const bfd = createNew(backup, 0o600);
     backupCreated = true;
     try {
       fs.writeFileSync(bfd, held.bytes);
@@ -909,7 +931,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       fs.closeSync(bfd);
     }
     backedUp = true;
-    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, held.mode);
+    const fd = createNew(tmp, held.mode);
     tmpCreated = true;
     try {
       fs.writeFileSync(fd, p.nextText);
@@ -926,6 +948,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     } catch {
       left = ` A leftover ${safeDisplay(tmp)} can be deleted.`;
     }
+    if (e.empty) left += ` An empty file may be left at ${safeDisplay(e.empty)} or, if that name is a link, where it points.`;
     if (backupCreated && !backedUp) left += ` An incomplete backup ${safeDisplay(backup)} can be deleted.`;
     err(`init: could not write the store (${safeDisplay(e.message)}). The original is unchanged.${left}${backedUp ? ` A backup was saved: ${safeDisplay(backup)}` : ""}`);
     if (e.code === "EPERM" || e.code === "EBUSY" || e.code === "EACCES") err("The store file is probably open: close Claude Desktop and every Claude Code session, then run it again.");

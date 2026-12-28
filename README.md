@@ -17,7 +17,7 @@ Requires Claude Code 2.1.330 or later; tested on 2.1.335 to 2.1.337. It loads in
 ```sh
 git clone https://github.com/anirudhraj-sharma/token-usage-hub.git
 cd token-usage-hub
-git checkout v1.4.2
+git checkout v1.4.3
 claude plugin install token-usage-hub --marketplace "$PWD"
 ```
 
@@ -133,9 +133,9 @@ Delete the file to reset the mod.
 
 ### Verify it
 
-From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-usage-hub.mjs` for v1.4.2 is:
+From the cloned folder, with Node.js 18 or later. The SHA-256 of `hooks/token-usage-hub.mjs` for v1.4.3 is:
 
-`03C87D54A215CBE30F09005785018D8D0DA95CFD1AB9B2DB02FC1ABF0AC5C8BE`
+`4A211C6DDD218872D5E73A200FF2FD8DAAA219BA83FFE6A4286358F01E1C749C`
 
 ```sh
 # Hash: pick your OS

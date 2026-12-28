@@ -731,7 +731,8 @@ let mainTotals = emptyTotals();
 let mainEffort = null;
 
 // Anthropic first-party list prices, USD per million tokens, as of 2026-11-09 (from
-// token-weather-usage v3.20.0): input and cache read. Cache writes are 1.25× input for the
+// token-weather-usage v3.20.0; Opus 5.6 and Sonnet 5.6 as of 2026-12-27, from Anthropic's price
+// page): input and cache read. Cache writes are 1.25× input for the
 // 5-minute lifetime, 2× for 1 hour; output is 5× input (OUTPUT). Every dollar figure the HUD
 // shows is an estimate from this table and is marked "≈".
 const PRICES = {
@@ -741,6 +742,7 @@ const PRICES = {
   "claude-mythos-5-1": { input: 10, read: 0.25 },
   "claude-fable-5": { input: 10, read: 1 },
   "claude-mythos-5": { input: 10, read: 1 },
+  "claude-opus-5-6": { input: 4, read: 0.2 },
   "claude-opus-5-5": { input: 4, read: 0.2 },
   "claude-opus-5": { input: 5, read: 0.5 },
   "claude-opus-4-8": { input: 5, read: 0.5 },
@@ -749,6 +751,7 @@ const PRICES = {
   "claude-opus-4-5": { input: 5, read: 0.5 },
   "claude-opus-4-1": { input: 15, read: 1.5 },
   "claude-opus-4": { input: 15, read: 1.5 },
+  "claude-sonnet-5-6": { input: 2, read: 0.1 },
   "claude-sonnet-5-5": { input: 2, read: 0.1 },
   "claude-sonnet-5": { input: 2, read: 0.2 },
   "claude-sonnet-4-6": { input: 3, read: 0.3 },
